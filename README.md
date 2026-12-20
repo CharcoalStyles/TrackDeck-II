@@ -1,0 +1,57 @@
+# TrackDeck II
+
+A self-hosted "never miss a thing" assistant: one calendar fed by every inbox, an alert for every
+event on the e-ink desk device, and morning, evening, weekly and monthly messages.
+
+This repo is the rebuild of TrackDeck. It holds all three pieces in one place so the device sync
+contract lives in a single repo:
+
+| Folder | What | Stack |
+|---|---|---|
+| [`backend/`](backend/) | API, agent, scheduled jobs and device sync | FastAPI + LangGraph, Python 3.12, `uv` |
+| [`dashboard/`](dashboard/) | Browser dashboard, served by the backend | React + Vite + TypeScript |
+| [`firmware/`](firmware/) | ESP32-S3 e-ink push-to-talk device | ESP-IDF 5.5.1 |
+
+The backend runs in Docker on the home server, calls LM Studio on the Mac Mini for every model
+call, and uses Radicale (CalDAV) as the only calendar, Syncthing for the Obsidian vault and Gotify
+for phone pushes.
+
+## Where it came from
+
+- Backend and dashboard: the old `TRACKdeck` repo's `podcast` branch (v2 plus the podcast), with
+  the podcast, Piper text-to-speech, the Radicale UI proxy, the LoRA training scratchpad and the
+  `handoff/` export removed. History stays in the old repo (tags `v1-final`, `v2-podcast-final`).
+- Firmware: the old `track.DECK` repo's `main` branch, version `0.6.0-alert-sounds` (tag
+  `firmware-0.6.0-final` in the old repo).
+
+Old data is not migrated: the new install starts empty.
+
+## Running it
+
+```bash
+./setup.sh                                          # once: .env files, data dirs, PUID/PGID
+docker compose --env-file .env.docker up --build    # backend + dashboard, Radicale, Syncthing
+```
+
+Local development (two terminals, browse http://localhost:5173):
+
+```bash
+cd backend && uv run uvicorn main:app --reload
+cd dashboard && npm install && npm run dev
+```
+
+Firmware: `cd firmware && cp main/secrets.h.example main/secrets.h` (fill it in), then
+`./build_flash.sh`. See [`firmware/README.md`](firmware/README.md).
+
+## Tests
+
+```bash
+cd backend && uv run pytest -q
+cd dashboard && npx tsc --noEmit -p tsconfig.app.json && npm run build
+cd firmware && idf.py set-target esp32s3 && idf.py build
+```
+
+CI runs all three on every pull request (`.github/workflows/ci.yml`).
+
+More detail: [`backend/README.md`](backend/README.md), [`backend/CLAUDE.md`](backend/CLAUDE.md),
+[`firmware/CLAUDE.md`](firmware/CLAUDE.md). Ideas not yet scheduled are in [`UPCOMING.md`](UPCOMING.md).

@@ -1,0 +1,47 @@
+# .dockerignore
+#
+# Without this, the Dockerfile's COPY steps pull in secrets, personal
+# data, and the host's own virtualenv. Two concrete failure modes this
+# prevents:
+#   1. Baking .env/.env.docker, memory.db, chroma_db/, and received_notes/
+#      into the image itself — anyone who gets the built image gets the
+#      real API_TOKEN/SMTP/Nextcloud/Gotify secrets plus the owner's
+#      actual conversation history and voice recordings.
+#   2. `COPY backend/ ./` runs *after* `uv sync` already built the correct
+#      venv for the container's platform — copying the host's own .venv on
+#      top of it can silently replace native-extension packages
+#      (faster-whisper) with host-arch binaries.
+#
+# Keep this in sync with .gitignore's custom rules at the bottom — same
+# reasoning applies to what shouldn't leave the host either way.
+
+.git/
+.venv/
+backend/.venv/
+backend/data/
+backend/received_notes/
+backend/.env
+firmware/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Same reasoning as .venv/ above: the dashboard-build stage runs its own
+# `npm ci` for the container, so the host's own node_modules (and any
+# locally-built dist/) shouldn't ride along in the COPY steps — dist/ gets
+# repopulated correctly by the final stage's COPY --from=dashboard-build.
+dashboard/node_modules/
+dashboard/dist/
+
+.env
+.env.docker
+
+data/
+memory.db
+memory.db-shm
+memory.db-wal
+chroma_db/
+received_notes/
+
+.vscode/
+.claude/
