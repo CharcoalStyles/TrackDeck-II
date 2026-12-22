@@ -2,3 +2,6 @@
 nvs,      data, nvs,     0x9000,  0x6000
 phy_init, data, phy,     0xf000,  0x1000
 factory,  app,  factory, 0x10000, 0x3F0000
+# Backend address, token and wifi, written by the dashboard's firmware card
+# (components/device_config). After factory, so the older entries don't move.
+config,   data, undefined, 0x400000, 0x1000

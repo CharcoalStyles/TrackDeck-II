@@ -48,3 +48,51 @@ jobs:
           cp main/secrets.h.example main/secrets.h
           idf.py set-target esp32s3
           idf.py build
+
+  # The whole image, including the secrets-free firmware the dashboard flashes.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t trackdeck .
+      - name: Check the firmware is served from the image
+        run: |
+          docker run --rm trackdeck cat firmware/manifest.json
+          docker run --rm trackdeck uv run --no-sync python -c "
+          from utils import firmware
+          m = firmware.load_manifest()
+          assert len(m.parts) == 3, m
+          assert all(firmware.part_path(p.name).stat().st_size for p in m.parts)
+          "
+      # Reuses the layers built above.
+      - run: docker build --target firmware-dist --output type=local,dest=firmware-dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: firmware-dist/
+
+  # Keeps one release holding main's firmware, which a local dashboard
+  # downloads (backend/utils/firmware.py) so it needs neither Docker nor
+  # ESP-IDF. Public, and safe to be: the build has no secrets in it.
+  publish-firmware:
+    if: github.event_name == 'push'
+    needs: [docker, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: publish-firmware
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: firmware
+      - run: |
+          (cd firmware && zip ../firmware.zip *)
+          notes="Device firmware $(jq -r .version firmware/manifest.json), built from $GITHUB_SHA. Flash it from the dashboard's Admin page."
+          gh release view firmware-latest >/dev/null 2>&1 ||
+            gh release create firmware-latest --prerelease --target "$GITHUB_SHA" --title "Latest device firmware" --notes "$notes"
+          gh release upload firmware-latest firmware.zip --clobber
+          gh release edit firmware-latest --notes "$notes"

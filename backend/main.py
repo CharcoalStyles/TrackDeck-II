@@ -133,6 +133,7 @@ from routes.captures import router as captures_router
 from routes.today import router as today_router
 from routes.calendar_events import router as calendar_events_router
 from routes.admin import router as admin_router
+from routes.firmware import router as firmware_router
 
 # ---------------------------------------------------------------------------
 # Lifespan
@@ -363,6 +364,7 @@ app.include_router(captures_router)  # /captures
 app.include_router(today_router)  # /today
 app.include_router(calendar_events_router)  # /calendar-events
 app.include_router(admin_router)  # /admin/jobs, /admin/device, /admin/device-errors, /admin/writer-log
+app.include_router(firmware_router)  # /admin/firmware
 
 
 # ---------------------------------------------------------------------------

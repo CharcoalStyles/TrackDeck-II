@@ -230,6 +230,11 @@ reminders and bedtime, 8 for errors.
   Optional telemetry lands in `utils/device_state.py`. `POST /device/error` is a separate channel so
   failures are reported even when sync never succeeds (30-minute per-type push cooldown; every
   occurrence is still logged).
+- **Device firmware** (`routes/firmware.py`, `utils/firmware.py`) — serves the built firmware
+  (`FIRMWARE_DIST`, default `../firmware/dist`) and the device's settings as a flash partition; the
+  Admin page writes both over USB (`dashboard/src/lib/flashDevice.ts`). The partition format is
+  shared with `firmware/components/device_config`. Passwords and tokens are never sent back by
+  `GET /admin/firmware`, only inside `config.bin`.
 - **Alert sounds** (`routes/alert_sounds.py`, `utils/alert_sounds_store.py`) — uploads are
   transcoded to 16kHz/16-bit mono WAV, catalogued by hash, delivered via metadata-diffing in
   `/device/sync`. Managed on the Settings page.

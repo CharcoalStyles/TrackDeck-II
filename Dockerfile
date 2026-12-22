@@ -1,6 +1,19 @@
 # Built from the repo root (docker-compose.yml's build context): the backend
 # lives in backend/, the dashboard in dashboard/.
 #
+# Builds the device firmware (firmware/) for the dashboard's firmware card.
+# The ESP-IDF image is several GB, but only this stage uses it, and Docker
+# reuses the result until something in firmware/ changes. No secrets go in:
+# the device's settings are flashed next to it (components/device_config).
+FROM espressif/idf:v5.5.1 AS firmware-build
+WORKDIR /firmware
+COPY firmware/ ./
+RUN bash -c '. "$IDF_PATH/export.sh" && idf.py set-target esp32s3 && idf.py build && python3 package_web.py'
+
+# Just the files, so firmware/build_web.sh can export them for local dev.
+FROM scratch AS firmware-dist
+COPY --from=firmware-build /firmware/dist/ /
+
 # Builds the React dashboard (dashboard/) in an isolated stage — Node itself
 # never ends up in the final runtime image below, just the static
 # dist/ output main.py's catch-all route (serve_spa) serves.
@@ -89,6 +102,9 @@ COPY backend/ ./
 # dashboard/node_modules and dashboard/src never touch this image.
 COPY --from=dashboard-build /app/dashboard/dist ./dashboard/dist
 ENV DASHBOARD_DIST=/app/dashboard/dist
+
+COPY --from=firmware-dist / ./firmware/
+ENV FIRMWARE_DIST=/app/firmware
 
 # Run uvicorn via uv so it uses the project's installed packages.
 # --no-sync: the venv above was already built exactly per the lockfile

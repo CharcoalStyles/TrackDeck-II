@@ -59,7 +59,11 @@ loop, crash, or sync failure burn battery or brick the device.
   `esp_crt_bundle_attach` for cert validation, no self-signed handling needed.
 - Every request carries a header literally named `auth: <API_TOKEN>` — **not**
   `Authorization`. This is a deliberate backend convention; do not "correct" it. `API_TOKEN`
-  is a hardcoded firmware constant, rotated only by reflashing.
+  is rotated only by reflashing.
+- Base URL, token and wifi networks come from `s_config`, filled at boot by `load_device_config()`:
+  from the `config` flash partition the dashboard writes (`components/device_config`, encoded by
+  `backend/utils/firmware.py`; change both together), or from `main/secrets.h` if one was compiled
+  in. The Docker/dashboard build must never contain a `secrets.h`.
 - Three endpoints, all requiring the `auth` header:
   - `POST /device/sync` — main sync call, every wake. Sends optional telemetry (battery_mv,
     wake_reason, firmware_version, rssi_dbm, time_awake_ms, reset_reason), receives a full

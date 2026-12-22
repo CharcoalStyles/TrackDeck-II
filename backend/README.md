@@ -189,7 +189,7 @@ A React and TypeScript single-page app, served by FastAPI from its built `dist/`
 - **Reminders**
 - **Day planning** — the task library, building a schedule, and how the day went
 - **Settings** — the settings listed below, and alert sounds
-- **Admin** — run a job now, device telemetry, recent device errors, writer log
+- **Admin** — run a job now, flash the device over USB, device telemetry, recent device errors, writer log
 
 `static/checkin.html` is the one page outside the SPA: the magic-link check-in page reached from a
 push notification, with no session.

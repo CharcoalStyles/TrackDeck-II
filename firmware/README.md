@@ -64,18 +64,25 @@ peripheral details.
 
 ```
 main/adhi-firmware.cpp     app_main, wifi, sync, eink render, deep sleep
-main/secrets.h(.example)   BACKEND_BASE_URL, API_TOKEN, WIFI_NETWORKS (gitignored)
+main/secrets.h(.example)   optional compiled-in settings (gitignored)
+components/device_config/  reads the settings the dashboard flashes
+package_web.py             collects a build into dist/ for the dashboard
 components/port_bsp/       board support: display, codec, i2c, sdcard, power, adc, shtc3 (put to sleep, unused)
 components/sync_proto/     sync snapshot parsing, backoff, TZ apply (+ host unit tests)
 components/codec_board/    ES8311 codec board abstraction (espressif/esp_codec_dev)
 components/my_button/      button wrapper around espressif/button
-partitions.csv              single factory app partition, no OTA slot
+partitions.csv              single factory app partition, no OTA slot, plus the settings partition
 sdkconfig.defaults          board-specific config, each entry documented inline
 ```
 
 ## Building and flashing
 
-Requires ESP-IDF 5.5.1 with its environment sourced (`. $IDF_PATH/export.sh`).
+The normal way is the dashboard's Admin page (see the root `README.md`): Docker builds the
+firmware without any secrets, and the page writes it over USB together with a small `config`
+partition holding the server address, token and wifi networks.
+
+With ESP-IDF directly, for firmware work. This compiles the settings in from `main/secrets.h`,
+and a build that has one ignores the `config` partition. Requires ESP-IDF 5.5.1 with its environment sourced (`. $IDF_PATH/export.sh`).
 
 ```sh
 cp main/secrets.h.example main/secrets.h   # fill in real backend URL/token/wifi
@@ -85,8 +92,8 @@ idf.py -p <PORT> flash monitor
 ```
 
 `main/secrets.h` is gitignored — it holds `BACKEND_BASE_URL`, `API_TOKEN`,
-and the compiled-in `WIFI_NETWORKS` scan-then-match list. There is no
-runtime provisioning path; all of these are rotated only by reflashing.
+and the compiled-in `WIFI_NETWORKS` scan-then-match list. Either
+way, settings change only by reflashing.
 
 ## Testing
 
