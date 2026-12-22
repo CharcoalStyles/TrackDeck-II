@@ -1,0 +1,186 @@
+# docker-compose.yml
+#
+# For local development, run `uv run uvicorn main:app --reload` from backend/.
+# This file is for when you want the app running as a managed service.
+#
+# Usage — the --env-file flag is required: this project keeps container
+# secrets/config in .env.docker instead of the Compose-default .env (which
+# is the local-dev file for uvicorn), and that separate name means Compose
+# won't pick it up for the ${VAR} substitutions below
+# (ASSISTANT_PORT/CALDAV_PORT/SYNCTHING_GUI_*) on its own — env_file: below
+# only injects vars into the container, it doesn't feed substitution in
+# this file. To drop the flag, export COMPOSE_ENV_FILES=.env.docker in your
+# shell profile (or a direnv .envrc); it can't be set from the root .env,
+# since that's the file it overrides.
+#   docker compose --env-file .env.docker up --build   # first run
+#   docker compose --env-file .env.docker up -d        # background
+#   docker compose logs -f assistant                    # tail logs
+#
+# One-time manual step after first `docker compose up`: Syncthing's device
+# ID is generated per-instance, so pairing this instance with your other
+# devices has to be done once via its web GUI, published at
+# SYNCTHING_GUI_HOST:SYNCTHING_GUI_PORT (default 127.0.0.1:8384, see the
+# syncthing service below) — browse to http://localhost:8384, or if you
+# changed SYNCTHING_GUI_HOST off localhost, SSH-tunnel to the host instead:
+#   ssh -L 8384:localhost:8384 your-host
+
+services:
+
+  assistant:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-}
+    container_name: pa-assistant
+    # Run as this host user instead of root, so everything it writes to the
+    # bind-mounted ./data/... paths below (memory.db, ...) comes
+    # out owned by you, not root — matches PUID/PGID below, which setup.sh
+    # auto-fills from `id -u`/`id -g`. The 1000 fallback only matters if
+    # setup.sh was skipped.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "${ASSISTANT_PORT:-8000}:8000"
+    volumes:
+      # Persist SQLite outside the container so they survive
+      # rebuilds. Targets are /app/data/... (not /app/...) because every
+      # store resolves its path as "data/<name>" relative to cwd (WORKDIR
+      # /app below) — local dev does the same relative to the repo root,
+      # so both run modes always agree on a single ./data/ location.
+      - ./data/memory.db:/app/data/memory.db
+      - ./data/reminders.db:/app/data/reminders.db
+      - ./data/checkins.db:/app/data/checkins.db
+      - ./data/settings.db:/app/data/settings.db
+      - ./data/alert_sounds.db:/app/data/alert_sounds.db
+      - ./data/alert_sounds:/app/data/alert_sounds
+      - ./data/device_errors.db:/app/data/device_errors.db
+      - ./data/device_state.db:/app/data/device_state.db
+      # Split-model decision log and planning stores: without these a
+      # rebuild silently erases the evidence for why a turn went the way
+      # it did.
+      - ./data/writer_log.db:/app/data/writer_log.db
+      - ./data/task_library.db:/app/data/task_library.db
+      # Append-only event log (utils/event_log.py): what was said, which tools
+      # ran, captures and their provenance.
+      - ./data/logs:/app/data/logs
+      # The notes vault — shared with the syncthing service below so both
+      # containers see the same files. Must match VAULT_PATH in .env.
+      - ./data/vault:/app/vault
+      # Raw voice recordings (see voice.py's UPLOAD_DIR) — without this
+      # they vanish on every container recreation. jobs/evening.py's nightly
+      # sweep prunes anything older than 24h, so this shouldn't grow large.
+      - ./received_notes:/app/received_notes
+      # Hugging Face cache (the faster-whisper model utils/transcription.py
+      # loads on startup). Without this the container's filesystem is
+      # ephemeral, so every rebuild/recreation re-downloads the model from
+      # scratch — and since that download happens at import time, before
+      # uvicorn binds, a slow/stuck download takes the whole app down, not
+      # just voice features.
+      - ./data/hf_cache:/root/.cache/huggingface
+    env_file:
+      # Loads .env.docker specifically — NOT .env. These are separate files
+      # that must be kept in sync by hand (e.g. VAULT_PATH legitimately
+      # differs between local dev and this container). Updating a secret in
+      # .env alone does not affect what this container runs with.
+      - .env.docker
+    restart: unless-stopped
+    depends_on:
+      - syncthing
+      - caldav
+
+  # Bundled CalDAV server (Radicale) for the calendar integration
+  # (utils/caldav_client.py). Batteries-included default — point CALDAV_URL
+  # elsewhere (an existing Nextcloud/Baikal/Fastmail calendar) and skip this
+  # service entirely if you'd rather not run it.
+  #
+  # Fully self-provisioning: no manual setup step needed for a fresh clone
+  # beyond setting CALDAV_USERNAME/CALDAV_PASSWORD below (same as any other
+  # secret in .env.docker). The entrypoint override writes Radicale's config
+  # + htpasswd users file from those two vars on every startup (idempotent —
+  # harmless to rewrite each time, and never touches the actual calendar
+  # data in /data), then chains into the image's real entrypoint so its own
+  # UID/GID handling and privilege drop to the `radicale` user still happen
+  # normally. The calendar collection itself is created automatically by
+  # `assistant` at its own startup (utils/caldav_client.py's
+  # ensure_collection_exists(), via MKCALENDAR) — also no manual step.
+  caldav:
+    image: tomsquest/docker-radicale:latest  # TODO: verify/pin a specific tag before first run
+    container_name: pa-caldav
+    env_file:
+      # Same file as `assistant` — CALDAV_USERNAME/CALDAV_PASSWORD feed the
+      # entrypoint override below directly.
+      - .env.docker
+    volumes:
+      - ./data/radicale/config:/config
+      # Actual calendar storage (.ics files on disk). Unrelated to the
+      # vault/Syncthing volumes above — deliberately not shared with them.
+      - ./data/radicale/data:/data
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /config /data/collections
+        printf '%s\n' \
+          '[server]' \
+          'hosts = 0.0.0.0:5232' \
+          '' \
+          '[auth]' \
+          'type = htpasswd' \
+          'htpasswd_filename = /config/users' \
+          'htpasswd_encryption = plain' \
+          '' \
+          '[storage]' \
+          'filesystem_folder = /data/collections' \
+          '' \
+          '[rights]' \
+          'type = owner_only' \
+          '' \
+          '[web]' \
+          'type = internal' \
+          > /config/config
+        printf '%s:%s\n' "$$CALDAV_USERNAME" "$$CALDAV_PASSWORD" > /config/users
+        exec /usr/local/bin/docker-entrypoint.sh /venv/bin/radicale --config /config/config
+    # Reachable internally by `assistant` over the compose network at
+    # http://caldav:5232. Published on CALDAV_PORT so a native calendar app
+    # (phone/DAVx5, Thunderbird, desktop calendar) can point at it with its
+    # own htpasswd credentials — a separate trust boundary from the
+    # dashboard's session/API_TOKEN auth, same treatment as Syncthing's GUI
+    # port below.
+    ports:
+      - "${CALDAV_PORT:-5232}:5232"
+    restart: unless-stopped
+
+  syncthing:
+    image: syncthing/syncthing:latest
+    container_name: pa-syncthing
+    hostname: pa-syncthing
+    environment:
+      # Must match the UID/GID that owns ./data on the host so the
+      # assistant container (running as that same user via its own `user:`
+      # above) and Syncthing don't fight over file ownership in the shared
+      # vault. setup.sh auto-populates PUID/PGID in .env.docker from
+      # `id -u`/`id -g` of whoever runs it, so this should never need
+      # manual editing — the 1000 fallback only matters if setup.sh was
+      # skipped.
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+    volumes:
+      - ./data/syncthing-config:/var/syncthing/config
+      # Same host path as the assistant service's vault mount above —
+      # this is what makes it a *shared* volume between the two containers.
+      - ./data/vault:/var/syncthing/vault
+    ports:
+      # Sync protocol — needs to be reachable from your other devices for
+      # them to actually sync with this instance.
+      - "22000:22000/tcp"
+      - "22000:22000/udp"
+      #- "21027:21027/udp"  # local discovery
+      # Web GUI, for the one-time device-pairing step (see the note at the
+      # top of this file). Bound to 127.0.0.1 by default — reachable from
+      # this host only, never the LAN — via SYNCTHING_GUI_HOST/PORT in
+      # .env.docker (needs `docker compose --env-file .env.docker up`, see
+      # CLAUDE.md/README.md). Set SYNCTHING_GUI_HOST=0.0.0.0 there if you
+      # want it reachable beyond this host instead of SSH-tunneling in.
+      - "${SYNCTHING_GUI_HOST:-127.0.0.1}:${SYNCTHING_GUI_PORT:-8384}:8384"
+    restart: unless-stopped

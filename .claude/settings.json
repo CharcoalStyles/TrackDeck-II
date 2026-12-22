@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.docker)",
+      "Read(./backend/.env)",
+      "Read(**/*.key)",
+      "Read(**/*.pem)",
+      "Read(./firmware/main/secrets.h)"
+    ],
+    "allow": [
+      "Read(./.env.example)",
+      "Edit(./.env.example)",
+      "Write(./.env.example)"
+    ]
+  }
+}

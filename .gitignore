@@ -1,0 +1,28 @@
+# Secrets
+.env
+.env.docker
+backend/.env
+
+# Runtime data (Docker: ./data at the root; local dev: backend/data)
+data/
+backend/data/
+received_notes/
+backend/received_notes/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Dashboard
+dashboard/node_modules/
+dashboard/dist/
+
+# Editors / OS
+.DS_Store
+*~
+.vscode/*
+!.vscode/settings.json
+.idea/
