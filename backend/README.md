@@ -236,9 +236,11 @@ This folder is the backend of the TrackDeck-II repo; the dashboard is `../dashbo
 Docker files are at the repo root. Commands below run from `backend/` unless they say otherwise.
 
 **First run.** Run `./setup.sh` from the repo root, or copy the root `.env.example` to
-`backend/.env` (local dev) and/or `.env.docker` at the root (Docker) and fill in
+`.env` (local dev) and/or `.env.docker` (Docker), both at the repo root, and fill in
 `API_TOKEN`, `DASHBOARD_PASSWORD` and `SESSION_SECRET_KEY` with real random values. Everything else
-(CalDAV, Gotify, SMTP, ...) is optional or feature-gated.
+(CalDAV, Gotify, SMTP, ...) is optional or feature-gated. For local dev uvicorn loads the first
+`.env` it finds walking up from `backend/` (so a `backend/.env` would shadow the root one; don't
+keep both), never `.env.docker`. Restart uvicorn after editing it.
 
 Local dev with hot reload runs two processes:
 
@@ -267,7 +269,9 @@ docker compose --env-file .env.docker up --build
 
 Two Compose gotchas. `--env-file .env.docker` is required on every command, because `env_file:`
 only injects variables into the container and does not feed the `${ASSISTANT_PORT}`,
-`${CALDAV_PORT}`, `${SYNCTHING_GUI_*}` substitutions in the compose file. And editing
+`${CALDAV_PORT}`, `${SYNCTHING_GUI_*}` substitutions in the compose file (without it Compose reads
+the root `.env`, the local-dev file). To drop the flag, `export COMPOSE_ENV_FILES=.env.docker` in
+your shell profile or direnv `.envrc`. And editing
 `.env.docker` contents is not noticed by a plain `up -d`: run `docker compose down` then `up`, or
 `up -d --force-recreate <service>`.
 

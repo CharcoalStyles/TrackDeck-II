@@ -4,11 +4,14 @@
 # This file is for when you want the app running as a managed service.
 #
 # Usage — the --env-file flag is required: this project keeps container
-# secrets/config in .env.docker instead of the Compose-default .env, and
-# that separate name means Compose won't pick it up for the ${VAR}
-# substitutions below (ASSISTANT_PORT/CALDAV_PORT/SYNCTHING_GUI_*) on its
-# own — env_file: below only injects vars into the container, it doesn't
-# feed substitution in this file.
+# secrets/config in .env.docker instead of the Compose-default .env (which
+# is the local-dev file for uvicorn), and that separate name means Compose
+# won't pick it up for the ${VAR} substitutions below
+# (ASSISTANT_PORT/CALDAV_PORT/SYNCTHING_GUI_*) on its own — env_file: below
+# only injects vars into the container, it doesn't feed substitution in
+# this file. To drop the flag, export COMPOSE_ENV_FILES=.env.docker in your
+# shell profile (or a direnv .envrc); it can't be set from the root .env,
+# since that's the file it overrides.
 #   docker compose --env-file .env.docker up --build   # first run
 #   docker compose --env-file .env.docker up -d        # background
 #   docker compose logs -f assistant                    # tail logs

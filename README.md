@@ -29,11 +29,17 @@ Old data is not migrated: the new install starts empty.
 ## Running it
 
 ```bash
-./setup.sh                                          # once: .env files, data dirs, PUID/PGID
+./setup.sh                                          # once: .env + .env.docker, data dirs, PUID/PGID
 docker compose --env-file .env.docker up --build    # backend + dashboard, Radicale, Syncthing
 ```
 
-Local development (two terminals, browse http://localhost:5173):
+`--env-file` can be dropped by exporting `COMPOSE_ENV_FILES=.env.docker` (shell profile or direnv).
+
+Local development (two terminals, browse http://localhost:5173). The backend reads a `.env` in the
+**repo root** (`./setup.sh` creates it, or `cp .env.example .env` and fill in `API_TOKEN`,
+`DASHBOARD_PASSWORD` and `SESSION_SECRET_KEY`, and set `VAULT_PATH=./data/vault`). Don't also keep a
+`backend/.env`: it would win over the root one. `.env.docker` is only for Docker. Restart uvicorn
+after editing `.env` (`--reload` doesn't watch it).
 
 ```bash
 cd backend && uv run uvicorn main:app --reload

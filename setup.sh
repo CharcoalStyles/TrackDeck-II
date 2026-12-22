@@ -8,7 +8,8 @@
 # Python/Node deps (the dockerfile runs `uv sync`/`npm ci` inside the image
 # build) — this script only handles what has to exist on the host first:
 #
-#   1. Generates backend/.env (local dev) and .env.docker (Docker) from
+#   1. Generates .env (local dev; the backend finds it by walking up from
+#      backend/) and .env.docker (Docker), both at the repo root, from
 #      .env.example, with real random values for the three secrets the app
 #      refuses to start without (API_TOKEN, DASHBOARD_PASSWORD,
 #      SESSION_SECRET_KEY)
@@ -43,6 +44,7 @@ echo "== 1. .env / .env.docker =="
 setup_env_file() {
     local target="$1"
     local vault_path="$2"   # ./data/vault for local dev, /app/vault inside the container
+    local caldav_host="$3"  # localhost for local dev (published port), caldav inside the Compose network
 
     if [[ -f "$target" ]]; then
         echo "  OK: $target already exists — leaving it untouched."
@@ -61,6 +63,7 @@ setup_env_file() {
         -e "s|^DASHBOARD_PASSWORD=.*|DASHBOARD_PASSWORD=$(random_secret)|" \
         -e "s|^SESSION_SECRET_KEY=.*|SESSION_SECRET_KEY=$(random_secret)|" \
         -e "s|^VAULT_PATH=.*|VAULT_PATH=${vault_path}|" \
+        -e "s|^CALDAV_URL=http://caldav:|CALDAV_URL=http://${caldav_host}:|" \
         "$target"
     rm -f "${target}.bak"
 
@@ -68,8 +71,8 @@ setup_env_file() {
     echo "  Fill in CalDAV/Gotify/SMTP values yourself if/when you need those features."
 }
 
-setup_env_file "backend/.env" "./data/vault"
-setup_env_file ".env.docker" "/app/vault"
+setup_env_file ".env" "./data/vault" "localhost"
+setup_env_file ".env.docker" "/app/vault" "caldav"
 
 echo
 echo "== 2. memory.db / reminders.db / checkins.db / settings.db / alert_sounds.db /"
@@ -180,10 +183,11 @@ fi
 
 echo
 echo "All set. Next steps:"
-echo "  - Fill in CalDAV/Gotify/SMTP values in backend/.env / .env.docker if you want those features."
+echo "  - Fill in CalDAV/Gotify/SMTP values in .env / .env.docker if you want those features."
 echo "  - Full stack (primary):  GIT_SHA=\$(git rev-parse --short HEAD) docker compose --env-file .env.docker up --build"
 echo "    (GIT_SHA is optional; it labels the event log's prompt_version with the code revision)"
-echo "  - Local dev (needs uv):  cd backend && uv run uvicorn main:app --reload"
+echo "  - Local dev (needs uv):  cd backend && uv run uvicorn main:app --reload  (reads the root .env)"
+echo "  - Skip --env-file:       export COMPOSE_ENV_FILES=.env.docker"
 echo "See README.md's \"Running it\" section for the rest."
 echo
 echo "Note: the bundled Radicale calendar service (docker-compose.yml's"

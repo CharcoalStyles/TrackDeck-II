@@ -76,7 +76,8 @@ cd ../dashboard && npm run gen:types
 # From the repo root: bundled services during dev
 docker compose --env-file .env.docker up syncthing caldav -d
 
-# From the repo root: full stack (--env-file is required for the host port mappings)
+# From the repo root: full stack (--env-file is required for the host port mappings, or
+# export COMPOSE_ENV_FILES=.env.docker once instead)
 ./setup.sh
 docker compose --env-file .env.docker up --build
 
@@ -273,7 +274,8 @@ tests/                     pytest suite
 
 ## Configuration
 
-See the root `.env.example`. Notable:
+See the root `.env.example`. Local dev reads the root `.env` (found by `load_dotenv()` walking up
+from `backend/`; a `backend/.env` would shadow it); Docker reads the root `.env.docker`. Notable:
 
 - **LM Studio** — `LMSTUDIO_OPENAI_URL`; `LMSTUDIO_CHAT_MODEL` and `LMSTUDIO_WRITER_MODEL` are
   first-run seeds only (settings.db owns them afterwards, live-switchable on the Settings page);
