@@ -4,20 +4,23 @@ utils/firmware.py
 The device firmware the dashboard flashes over USB (routes/firmware.py), and
 the settings written next to it.
 
-The firmware itself is generic and holds no secrets. It is built by Docker:
-the root Dockerfile puts it in the image, firmware/build_web.sh in
-firmware/dist for local dev. The device's own settings (server address,
+The firmware itself is generic and holds no secrets. The Docker image has its
+own build. Local dev keeps one in firmware/dist: downloaded from GitHub, where
+CI publishes main's, or built with firmware/build_web.sh. The device's own settings (server address,
 token, wifi) go into a separate flash partition, encoded here and decoded by
 firmware/components/device_config; change both together.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import struct
+import zipfile
 import zlib
 from pathlib import Path
 
+import httpx
 from pydantic import BaseModel
 
 from agent.settings import settings
@@ -26,6 +29,11 @@ from utils import settings_store
 FIRMWARE_DIST = Path(
     os.environ.get("FIRMWARE_DIST") or Path(__file__).resolve().parent.parent.parent / "firmware" / "dist"
 )
+
+# Docker sets FIRMWARE_DIST to the build inside its image, which stays as it is.
+CAN_DOWNLOAD = "FIRMWARE_DIST" not in os.environ
+# Published by CI's publish-firmware job.
+DOWNLOAD_URL = "https://github.com/CharcoalStyles/TrackDeck-II/releases/download/firmware-latest/firmware.zip"
 
 # device_config.h's buffer sizes, less the terminating NUL.
 MAX_URL_BYTES = 128
@@ -72,6 +80,19 @@ def load_manifest() -> Manifest | None:
         return Manifest.model_validate_json((FIRMWARE_DIST / "manifest.json").read_text())
     except FileNotFoundError:
         return None
+
+
+def download() -> None:
+    """Replace firmware/dist with the build CI published from main."""
+    response = httpx.get(DOWNLOAD_URL, follow_redirects=True, timeout=60)
+    response.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        raw_manifest = archive.read("manifest.json")
+        files = {part.name: archive.read(part.name) for part in Manifest.model_validate_json(raw_manifest).parts}
+    FIRMWARE_DIST.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        (FIRMWARE_DIST / Path(name).name).write_bytes(data)
+    (FIRMWARE_DIST / "manifest.json").write_bytes(raw_manifest)
 
 
 def part_path(name: str) -> Path | None:

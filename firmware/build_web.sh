@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the firmware in Docker and put it in firmware/dist, where a backend
 # run from this checkout (local dev) finds it for the dashboard's firmware
-# card. The full Docker stack doesn't need this: its image builds its own.
+# card. Only needed for firmware changes that aren't on main yet: otherwise
+# the card downloads GitHub's build, and the Docker image has its own.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 DOCKER_BUILDKIT=1 docker build --target firmware-dist --output type=local,dest=firmware/dist .

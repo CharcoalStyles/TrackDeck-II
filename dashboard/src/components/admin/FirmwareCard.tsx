@@ -42,6 +42,7 @@ export default function FirmwareCard() {
       {info && (
         <>
           <Flasher info={info} />
+          {info.can_download && <DownloadBuild hasBuild={info.version != null} />}
           <DeviceSettings info={info} />
         </>
       )}
@@ -56,8 +57,7 @@ function Flasher({ info }: { info: FirmwareInfo }) {
   if (!info.version) {
     return (
       <p className="text-sm text-text-muted">
-        No firmware has been built yet. The Docker image includes it; for local dev, run{' '}
-        <code>./firmware/build_web.sh</code> and reload.
+        There’s no firmware here to flash yet.
       </p>
     )
   }
@@ -100,6 +100,30 @@ function Flasher({ info }: { info: FirmwareInfo }) {
         </>
       )}
     </>
+  )
+}
+
+// Local dev only: the Docker image comes with its own build.
+function DownloadBuild({ hasBuild }: { hasBuild: boolean }) {
+  const queryClient = useQueryClient()
+  const download = useMutation({
+    mutationFn: async () => {
+      const { data, error } = await api.POST('/admin/firmware/download')
+      if (error || !data) throw new Error(errorText(error, 'Could not download the firmware.'))
+      queryClient.setQueryData(['firmware'], data)
+      return data
+    },
+  })
+  return (
+    <div className="mt-3 text-sm">
+      <button type="button" onClick={() => download.mutate()} disabled={download.isPending} className={smallBtn}>
+        {download.isPending ? 'Downloading…' : hasBuild ? 'Get the latest build' : 'Download the firmware'}
+      </button>
+      <div role="status" className="mt-2">
+        {download.isSuccess && <p className="text-accent">Downloaded {download.data.version} from GitHub.</p>}
+        {download.isError && <p className="break-words text-danger">{download.error.message}</p>}
+      </div>
+    </div>
   )
 }
 

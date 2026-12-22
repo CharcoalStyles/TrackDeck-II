@@ -53,8 +53,9 @@ cd dashboard && npm install && npm run dev
 Firmware: flash the device from the dashboard's Admin page, over USB, in Chrome or Edge. The page
 must be open over HTTPS or on localhost, or the browser blocks USB. The Docker image builds the
 firmware itself (the first build downloads the ESP-IDF image, several GB; later builds reuse the
-result until `firmware/` changes). For local dev, run `./firmware/build_web.sh` first (needs
-Docker). Wi-Fi, server address and token are entered on that page, not compiled in. To work on the
+result until `firmware/` changes). In local dev, press "Download the firmware" on that page:
+it fetches the build GitHub makes from `main`, so nothing else needs installing. To flash firmware
+changes that aren't on `main` yet, build them with `./firmware/build_web.sh` (needs Docker). Wi-Fi, server address and token are entered on that page, not compiled in. To work on the
 firmware with ESP-IDF directly, see [`firmware/README.md`](firmware/README.md).
 
 ## Tests

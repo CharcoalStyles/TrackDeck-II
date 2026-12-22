@@ -65,6 +65,8 @@ class FirmwareInfo(BaseModel):
     version: str | None
     config_offset: int | None
     parts: list[firmware.FirmwarePart]
+    # Whether /download can fetch a newer build (local dev, not Docker).
+    can_download: bool
     backend_url: str
     # Whether a token for another server is saved. The token is never sent back.
     custom_token_set: bool
@@ -97,6 +99,7 @@ def _info() -> FirmwareInfo:
         version=manifest.version if manifest else None,
         config_offset=manifest.config_offset if manifest else None,
         parts=manifest.parts if manifest else [],
+        can_download=firmware.CAN_DOWNLOAD,
         backend_url=config.backend_url,
         custom_token_set=bool(config.api_token),
         networks=[FirmwareNetwork(ssid=n.ssid) for n in config.networks],
@@ -105,6 +108,21 @@ def _info() -> FirmwareInfo:
 
 @router.get("", response_model=FirmwareInfo)
 async def get_firmware():
+    return await asyncio.to_thread(_info)
+
+
+@router.post("/download", response_model=FirmwareInfo)
+async def download_firmware():
+    if not firmware.CAN_DOWNLOAD:
+        raise HTTPException(status_code=409, detail="This server uses the firmware built into its Docker image.")
+    try:
+        await asyncio.to_thread(firmware.download)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 404:
+            raise HTTPException(status_code=502, detail="GitHub hasn’t published a firmware build yet.")
+        raise HTTPException(status_code=502, detail=f"GitHub answered with {e.response.status_code}.")
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"Couldn’t reach GitHub: {e or type(e).__name__}")
     return await asyncio.to_thread(_info)
 
 

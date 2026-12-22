@@ -1,7 +1,9 @@
 import ctypes
+import io
 import json
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -26,6 +28,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("API_TOKEN", "test-token")
     monkeypatch.setattr(settings, "public_base_url", "https://deck.example.com/")
     monkeypatch.setattr(firmware, "FIRMWARE_DIST", tmp_path / "dist")
+    monkeypatch.setattr(firmware, "CAN_DOWNLOAD", True)
     settings_store.init_db()
     return TestClient(main.app)  # not entered, so no scheduler or model calls start
 
@@ -60,6 +63,27 @@ def test_serves_only_the_files_in_the_manifest(client):
     assert client.get("/admin/firmware/parts/app.bin", headers=AUTH).content == b"app"
     for name in ("other.bin", "manifest.json"):
         assert client.get(f"/admin/firmware/parts/{name}", headers=AUTH).status_code == 404
+
+
+def test_download_replaces_the_local_build(client, monkeypatch):
+    build_firmware()
+    manifest = {"version": "2.0.0", "config_offset": 0x400000, "parts": [{"name": "app.bin", "offset": 0x10000}]}
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("manifest.json", json.dumps(manifest))
+        z.writestr("app.bin", b"new")
+    answers = [httpx.Response(200, content=archive.getvalue()), httpx.Response(404)]
+    monkeypatch.setattr(
+        firmware.httpx, "get", lambda url, **kw: setattr(r := answers.pop(0), "request", httpx.Request("GET", url)) or r
+    )
+    assert client.post("/admin/firmware/download", headers=AUTH).json()["version"] == "2.0.0"
+    assert client.get("/admin/firmware/parts/app.bin", headers=AUTH).content == b"new"
+    # Nothing published: say so and keep the build we have.
+    missing = client.post("/admin/firmware/download", headers=AUTH)
+    assert missing.status_code == 502 and "published" in missing.json()["detail"]
+    assert client.get("/admin/firmware", headers=AUTH).json()["version"] == "2.0.0"
+    monkeypatch.setattr(firmware, "CAN_DOWNLOAD", False)
+    assert client.post("/admin/firmware/download", headers=AUTH).status_code == 409
 
 
 def test_saved_secrets_stay_on_the_server(client):

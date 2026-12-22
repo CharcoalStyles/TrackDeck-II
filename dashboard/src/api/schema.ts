@@ -470,6 +470,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/firmware/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Download Firmware */
+        post: operations["download_firmware_admin_firmware_download_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/firmware/settings": {
         parameters: {
             query?: never;
@@ -1235,6 +1252,8 @@ export interface components {
             config_offset: number | null;
             /** Parts */
             parts: components["schemas"]["FirmwarePart"][];
+            /** Can Download */
+            can_download: boolean;
             /** Backend Url */
             backend_url: string;
             /** Custom Token Set */
@@ -2756,6 +2775,37 @@ export interface operations {
         };
     };
     get_firmware_admin_firmware_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirmwareInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_firmware_admin_firmware_download_post: {
         parameters: {
             query?: never;
             header?: {
