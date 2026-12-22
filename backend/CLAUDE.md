@@ -17,7 +17,8 @@ more reasoning than a step needs.
 
 This is the `backend/` folder of the TrackDeck-II monorepo (dashboard in `../dashboard/`, firmware
 in `../firmware/`, Docker files at the root). It was carried over from the old TRACKdeck repo's
-`podcast` branch, minus the podcast, Piper text-to-speech and the Radicale UI proxy.
+`podcast` branch, minus the podcast, Piper text-to-speech and the Radicale UI proxy. Phase 1 of the
+rebuild then cut web search, page fetching, MCP servers and thread keywords.
 
 v2 was built by subtraction from v1 (tag `v1-final`): the profile / About Me / onboarding /
 learning-mode system, Chroma recall, the daily digest, the vault watcher and Inbox, OpenRouter /
@@ -28,8 +29,8 @@ ESP32-S3 (push-to-talk) ──┐
                            ├──> FastAPI (main.py) ──> LangGraph agent (agent/graph.py)
 Browser dashboard ─────────┘         │                        │
                                       │                        ├──> LM Studio: tool model + writer model
-                              APScheduler                      ├──> 19 tools (calendar, reminders, planning,
-                              (morning, evening, weekly,        │     weather, notes, web)
+                              APScheduler                      ├──> 17 tools (calendar, reminders, planning,
+                              (morning, evening, weekly,        │     weather, notes)
                                monthly, bedtime, reminders,     └──> Event log (data/logs/*.jsonl)
                                check-ins, calendar sync)
                                       │
@@ -54,7 +55,7 @@ Local only, through LM Studio's OpenAI-compatible API:
 `agent/writer.py` holds the routing rules (`decide()`) and the hooks `agent/graph.py` calls. Reasons
 it logs: empty_draft, tool_error, prose_tool, mode:day_planning, one_shot, conversation,
 short_draft (<=240 chars for confirmation-only tools, <=500 otherwise), long_draft. Every decision
-goes to `writer_log.db` (`GET /debug/writer-log`). Any writer failure falls back to the tool
+goes to the `writer_log` table (`GET /admin/writer-log`). Any writer failure falls back to the tool
 model's own text. Don't try to fix LFM's prose by training; tune the handoff. There are exactly two
 models (tool and writer); there are no per-surface overrides.
 
@@ -99,17 +100,18 @@ Deleting a database must lose only transient state, never content.
 
 | Content | Home |
 |---|---|
-| Captures | `Daily Notes/YYYY-MM-DD.md`, checklist lines `- [ ] HH:MM text ^id` |
+| Captures | `Daily Notes/YYYY-MM-DD.md`, checklist lines `- [ ] HH:MM text 📅 YYYY-MM-DD ^id` (the due day is optional) |
 | Check-in answers | `Check-ins/YYYY-MM-DD.md`, one file per day (`utils/checkin_log.py`) |
 | Reviews | `Reviews/Daily/`, `Reviews/Weekly/`, `Reviews/Monthly/` (`utils/reviews.py`) |
 | Planning notes | `planning-YYYY-MM-DD.md` at the vault root (`utils/vault.py`, `agent/tools/planning.py`) |
 | What happened and from where | `data/logs/events-YYYY-MM.jsonl` (`utils/event_log.py`) |
 | Calendar | CalDAV (Radicale) |
 
-Databases hold transient or configuration state only: `settings.db` (all settings),
-`reminders.db`, `task_library.db`, `checkins.db` (scheduling and pending state only),
-`alert_sounds.db`, `device_errors.db`, `device_state.db`, `writer_log.db`, `memory.db` (LangGraph
-thread checkpoints).
+There are two databases, both holding transient or configuration state only. `data/app.db`
+(`utils/db.py`) has one store module per concern: settings, reminders, the task library, check-in
+scheduling, alert sounds, device state, device errors and the writer log. `data/memory.db` is
+LangGraph's thread checkpoints, separate so it can be wiped on its own. `tests/conftest.py` points
+every test at its own empty `app.db`.
 
 Context for the scheduled messages and reviews is gathered by ordinary code that reads files by
 date range (`utils/day_context.py`) and is handed to the writer. Never make that a tool.
@@ -123,16 +125,11 @@ Append-only, one file per month, `EVENT_LOG_DIR` overrides the default `data/log
 reminder). `log_event`, `events_between`, `origin_of`, `note_artifact`. Logging never raises. It
 exists so interactions can be reviewed and scored.
 
-## Threading and keyword addressing
+## Threading
 
-- **Recency** — continue the most recently active thread if used within 5 minutes
-  (`SESSION_TIMEOUT_SECONDS` in `agent/runtime.py`); otherwise start a new one.
-- **Keyword prefix** — every thread gets a generated two-word phrase (`agent/keywords.py`, e.g.
-  "Copper Wolf"). Saying it as a prefix reopens that thread whatever its age. Matching is fuzzy
-  (`difflib`) to tolerate Whisper mis-transcriptions and only checks the first two words.
-
-Keyword wins when both apply. Threads are swept nightly by the evening message job
-(`jobs/evening.py`), freeing keywords for reuse. That is a deliberate, known trade-off.
+A request continues the most recently active thread if it was used within 5 minutes
+(`SESSION_TIMEOUT_SECONDS` in `agent/runtime.py`); otherwise it starts a new one. The nightly
+evening job also ends the current thread. This state is in memory, so a restart clears it.
 
 ## System prompt and modes
 
@@ -141,13 +138,13 @@ through LangGraph's `config` (never persisted into thread state):
 
 | Mode | Trigger | Behaviour |
 |---|---|---|
-| Default | always | Date/time grounding, multi-part completion, fact-verification rules |
+| Default | always | Date/time grounding, multi-part completion, no claims about facts it can't look up |
 | `one_shot` | `one_shot=True` on `/text` or `/voice` | Never ends on a clarifying question; assume, state the assumption, finish. Simulates the ESP32's no-follow-up constraint |
 | `day_planning` | `mode="day_planning"` | Narrowed tool set (`MODE_TOOL_NAMES`); the writer summarises the schedule |
 
-## The 19 tools
+## The 17 tools
 
-Registry: `agent/tools/all_tools.py` (18 local + MCP `search_web`). `tests/test_tool_registry.py`
+Registry: `agent/tools/all_tools.py`. `tests/test_tool_registry.py`
 pins the exact set; changing it means changing that test deliberately.
 
 - Calendar (6): `get_todays_events`, `get_calendar_events`, `add_calendar_event`,
@@ -155,15 +152,18 @@ pins the exact set; changing it means changing that test deliberately.
 - Reminders and timers (4): `set_reminder`, `set_timer`, `list_reminders`, `cancel_reminder`
 - Planning (2): `add_planning_task`, `generate_schedule_blocks`
 - Weather (3): `get_current_weather`, `get_weather_forecast`, `get_range_forecast`
-- Other local (3): `get_reflection_prompt`, `jot_note`, `fetch_webpage`
-- MCP (1): `search_web` (SearXNG, via `settings.mcp_servers`)
+- Other (2): `get_reflection_prompt`, `jot_note`
 
 `jot_note` takes no arguments on purpose: the app saves the user's raw message from the run config,
 so a small model cannot paraphrase or invent text.
 
 **Fallback capture.** For a `one_shot` turn or `source == "voice"` with no mode and no tool calls,
 `agent/runtime.py` saves the user's words with `save_capture(..., via="fallback")` and replies
-"Saved to today's captures." (`FALLBACK_CAPTURE_REPLY`). Spoken words are never lost.
+"Saved to today's captures." Spoken words are never lost.
+
+**Due days.** `utils/due_dates.py` reads a deadline out of the capture's own words ("by Friday",
+"before the end of the week"; weeks end on Sunday), in code rather than by the model. Only a clear
+deadline phrase counts. The day can be set, changed or cleared on the dashboard.
 
 ## Calendar and reminder write guards
 
@@ -173,26 +173,22 @@ Don't loosen these to "let the model decide":
 - `add_/move_calendar_event` and `set_reminder` refuse a past start with a corrective error holding
   today's date (`utils/datetime.py`'s `past_start_message`).
 - `agent/date_guard.py` fixes a call's date when the user said exactly one of tonight / today /
-  tomorrow, and `clean_search_queries` strips dates and weekdays the user never wrote from search
-  queries.
+  tomorrow.
 - Successful writes get their reply from `writer.template_reply` (`route=template` in
   `writer_log`); a reply claiming a change with no matching tool is replaced by
   `writer.NO_CHANGE_REPLY`; `writer.unbacked_detail_claim` replaces a claim of extra details when
-  no location/description was saved; `writer.event_write_notes` flags a guessed start time or a
-  missing venue after a search.
-- A calendar/reminder/note write in the same tool batch as a search or fetch is held back one step
-  (`defer_writes_after_lookup`) so it can use the results. `update_calendar_event` keeps
-  location/description the model omits.
+  no location/description was saved; `writer.event_write_notes` flags a guessed start time.
+- `update_calendar_event` keeps location/description the model omits.
 
 ## Scheduled jobs
 
 All on the shared APScheduler (`agent/scheduler.py`); times come from settings and reschedule live
 when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `monthly_review`,
-`bedtime_reminder`, `day_start`, `calendar_reminder_sync`, plus per-item `reminder:<id>`,
+`bedtime_reminder`, `captures_due`, `day_start`, `calendar_reminder_sync`, plus per-item `reminder:<id>`,
 `checkin:<id>`, `checkin_expire:<id>`.
 
 - **Morning** (`jobs/morning.py`, `morning_time`) — day-ahead: today's calendar and reminders,
-  today's and tomorrow's weather, yesterday's unticked captures, a heads-up on tomorrow.
+  today's and tomorrow's weather, every unticked capture (soonest due first), a heads-up on tomorrow.
   `utils/morning_context.py` gathers the snapshot once per day.
 - **Evening** (`jobs/evening.py`, `evening_time`) — not a recap (the assistant can't know what you
   did). Built entirely by code, no model call: bedtime, unticked captures, tomorrow. Check-in
@@ -201,6 +197,8 @@ when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `mon
 - **Weekly review** (`jobs/reviews.py`, Sunday `weekly_review_time`) and **monthly review**
   (`monthly_review_timing` = `last_evening` or `first_morning`) — written by the writer from files
   read by date range, saved under `Reviews/`, pushed shortened and emailed in full.
+- **Due captures** (`jobs/captures_due.py`, 12:00) — one push for unticked captures due today;
+  silent when there are none.
 - **Bedtime** (`jobs/bedtime.py`) — fixed Gotify nudge at `bedtime`.
 - **Check-ins** (`jobs/checkin.py`, `jobs/day_start.py`, `agent/tools/checkin.py`) — short
   reflection prompts at randomised times in `[checkin_start_time, latest_checkin_time)`, delivered through
@@ -208,7 +206,7 @@ when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `mon
   unanswered/expired prompt goes straight to cooldown. Prompts come from `agent/checkin_prompts.py`
   (`random.choice`, no personalisation).
 - **Reminders** (`jobs/reminders.py`, `agent/tools/alerts.py`) — `set_reminder`/`set_timer` resolve
-  relative language to an absolute local time before persisting to `reminders.db` and scheduling a
+  relative language to an absolute local time before persisting to the `reminders` table and scheduling a
   one-shot job. Re-hydrated at startup; anything overdue fires immediately. One-off only.
 - **Calendar reminder sync** (`jobs/calendar_sync.py`) — CalDAV has no push, so poll every
   `calendar_sync_interval_minutes` plus at startup. The event's own `VALARM` is the opt-in; keyed
@@ -234,14 +232,15 @@ reminders and bedtime, 8 for errors.
   occurrence is still logged).
 - **Alert sounds** (`routes/alert_sounds.py`, `utils/alert_sounds_store.py`) — uploads are
   transcoded to 16kHz/16-bit mono WAV, catalogued by hash, delivered via metadata-diffing in
-  `/device/sync`. Dashboard page `/admin/alert-sounds`.
+  `/device/sync`. Managed on the Settings page.
 - **Calendar** — plain CalDAV (`utils/caldav_client.py`), Radicale bundled.
   `routes/calendar_events.py` lets the
   dashboard create/edit/delete events (logged as artifact/edit events). Weather is Open-Meteo.
 - **Dashboard** (`../dashboard/`) — React + TypeScript SPA (Vite, Tailwind, TanStack Query,
   react-router) served from `DASHBOARD_DIST` (default `../dashboard/dist`) by `main.py`'s `serve_spa` catch-all (registered last). Pages:
-  Home (Today pane with day navigation + Captures), Captures, Chat (tiny), Day planning, Reminders,
-  Reflection, Settings, and admin: Testing, Check-ins, Alert sounds, Errors, Thread debug.
+  Home (Today pane with day navigation + Captures), Chat (tiny), Reminders, Day planning (with the
+  end-of-day reflection), Settings (with alert sounds) and Admin (`routes/admin.py`: run a job now,
+  device telemetry, device errors, writer log). `/captures` and `/reflection` redirect.
   `src/api/schema.ts` is generated from the live OpenAPI schema; `static/checkin.html` is the one
   page kept outside the SPA (magic link, no session).
 
@@ -255,19 +254,18 @@ agent/
   graph.py                 LangGraph build, system prompt + mode addendums
   runtime.py               AppState, thread resolution, run_agent(), fallback capture
   writer.py                Split-model routing, template replies, claim guards
-  date_guard.py            Date correction + search-query cleaning
-  keywords.py              Wordlist + fuzzy prefix matching
+  date_guard.py            Date correction
   settings.py              Standing settings (persisted via utils/settings_store.py)
   scheduler.py             Shared APScheduler + cron trigger builders
   checkin_prompts.py       Reflection prompt bank
-  tools/                   calendar, alerts, planning, weather, general, jot, checkin, all_tools
+  tools/                   calendar, alerts, planning, weather, jot, checkin, all_tools
 jobs/                      morning, evening, reviews, bedtime, reminders, calendar_sync, checkin,
-                           day_start, device_sync, common (deliver/write helpers)
+                           day_start, device_sync, captures_due, common (deliver/write helpers)
 utils/                     vault, daily_notes, morning_context, checkin_log, reviews, day_context, event_log,
-                           planning, caldav_client, datetime, *_store.py (sqlite3), notify, mailer,
+                           planning, due_dates, caldav_client, datetime, db (app.db), *_store.py, notify, mailer,
                            llm_client, lmstudio_client, transcription, writer_log
 routes/                    today, captures, calendar_events, day_planning, task_library,
-                           reflection, alert_sounds, transcribe
+                           reflection, alert_sounds, transcribe, admin
 static/                    checkin.html + theme.css + voiceInput.js
 tests/                     pytest suite
 ```
@@ -278,13 +276,12 @@ See the root `.env.example`. Local dev reads the root `.env` (found by `load_dot
 from `backend/`; a `backend/.env` would shadow it); Docker reads the root `.env.docker`. Notable:
 
 - **LM Studio** — `LMSTUDIO_OPENAI_URL`; `LMSTUDIO_CHAT_MODEL` and `LMSTUDIO_WRITER_MODEL` are
-  first-run seeds only (settings.db owns them afterwards, live-switchable on the Settings page);
+  first-run seeds only (the settings table owns them afterwards, live-switchable on the Settings page);
   nothing embeds anything in v2, so there is no embedding model. `LMSTUDIO_MANAGEMENT_URL` (optional) lets `utils/lmstudio_client.py` read the model's real loaded
   context length for history trimming and list downloaded models.
 - **CalDAV** — `CALDAV_URL`, `CALDAV_USERNAME`, `CALDAV_PASSWORD` (bundled Radicale or any server).
-- **SearXNG** — `SEARXNG_URL` seeds the `searxng` entry of `settings.mcp_servers` at first run.
 - **Gotify / SMTP / email** — `GOTIFY_URL`, `GOTIFY_TOKEN`, `PUBLIC_BASE_URL`, `EMAIL_TO` are
-  first-run seeds; settings.db owns them afterwards. `GOTIFY_TOKEN` is never
+  first-run seeds; the settings table owns them afterwards. `GOTIFY_TOKEN` is never
   echoed back (`gotify_token_set`). SMTP is env-only.
 - **Paths** — `VAULT_PATH`, `EVENT_LOG_DIR`.
 - **Auth** — `API_TOKEN` (hardware and scripts: `/voice`, `/device/*`; also accepted
@@ -293,21 +290,18 @@ from `backend/`; a `backend/.env` would shadow it); Docker reads the root `.env.
   device token doesn't force a dashboard relogin. The app refuses to start with placeholder values.
   Set `SESSION_COOKIE_SECURE=true` only behind HTTPS (a Secure cookie is never sent over plain
   HTTP, so login silently breaks). `static/checkin.html` endpoints are gated by the check-in UUID.
-- **Settings (settings.db, live via GET/POST `/settings`)** — `default_location`, `timezone`,
+- **Settings (live via GET/POST `/settings`)** — `default_location`, `timezone`,
   `morning_time`, `checkin_start_time`, `wake_time` (default start of a generated day schedule only),
   `evening_time`, `bedtime`, `latest_checkin_time`, `weekly_review_time`,
   `monthly_review_timing`, `monthly_review_evening_time`, `monthly_review_morning_time`,
   `daily_commentary`, `weather_enabled`, `calendar_sync_interval_minutes`,
   `device_poll_interval_seconds`, `max_history_tokens`, `email_to`, `public_base_url`, `gotify_url`,
-  `gotify_token`, `mcp_servers`, `planning_template_note_id`, `chime_alert_sound_id`,
+  `gotify_token`, `planning_template_note_id`, `chime_alert_sound_id`,
   `lmstudio_chat_model`, `lmstudio_writer_model`. See `agent/settings.py` for bounds and which
   changes reschedule a job.
 
 ## Known limitations (true today, not proposals — don't "fix" without asking)
 
-- Threads and keyword addressability are swept nightly regardless of origin; dashboard
-  conversations have the same one-day lifespan as voice keywords. Deliberate.
-- In-memory thread/keyword state isn't covered by `reset_knowledge.sh`; it only clears on restart.
 - A floating or TZID-local `DTSTART` is skipped by the calendar reminder sync.
 - Most feature code (check-ins, alert sounds, calendar sync, device sync) is covered only at the
   unit/route level; the full voice and hardware path has been verified by hand, not in the suite.

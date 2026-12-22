@@ -12,20 +12,13 @@ convention as utils/reminders_store.py and utils/checkins_store.py.
 """
 from __future__ import annotations
 
-import sqlite3
 from typing import Optional
 
-DB_PATH = "data/device_state.db"
-
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+from utils import db
 
 
 def init_db() -> None:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS device_state (
@@ -40,14 +33,6 @@ def init_db() -> None:
             )
             """
         )
-        # Migration guard for a device_state.db created before
-        # time_awake_ms/reset_reason existed — CREATE TABLE IF NOT
-        # EXISTS above doesn't add columns to an already-existing table.
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(device_state)")}
-        if "time_awake_ms" not in columns:
-            conn.execute("ALTER TABLE device_state ADD COLUMN time_awake_ms INTEGER")
-        if "reset_reason" not in columns:
-            conn.execute("ALTER TABLE device_state ADD COLUMN reset_reason TEXT")
 
 
 def record_sync(
@@ -59,7 +44,7 @@ def record_sync(
     reset_reason: Optional[str],
     synced_at: int,
 ) -> None:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             """
             INSERT INTO device_state (
@@ -81,6 +66,6 @@ def record_sync(
 
 
 def get_state() -> Optional[dict]:
-    with _connect() as conn:
+    with db.connect() as conn:
         row = conn.execute("SELECT * FROM device_state WHERE id = 1").fetchone()
         return dict(row) if row else None

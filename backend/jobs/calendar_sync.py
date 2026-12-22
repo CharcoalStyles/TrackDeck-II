@@ -4,7 +4,7 @@ jobs/calendar_sync.py
 CalDAV has no push mechanism this app can subscribe to, so an
 event added, moved, or removed directly in a calendar app (outside the
 agent) is otherwise invisible to it. This job polls periodically and
-keeps a reminders.db row in sync with any event that has its own native
+keeps a reminders row in sync with any event that has its own native
 reminder set (a VALARM, RFC 5545) — the same "remind me" toggle any
 calendar app's UI already offers. That's the opt-in: events without an
 alarm are none of this job's business, exactly like before.

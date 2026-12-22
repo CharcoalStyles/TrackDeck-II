@@ -47,7 +47,6 @@ def test_order_tasks_does_not_mutate_input():
 @pytest.fixture
 def planning_env(tmp_path, monkeypatch):
     monkeypatch.setenv("VAULT_PATH", str(tmp_path / "vault"))
-    monkeypatch.setattr(task_library_store, "DB_PATH", str(tmp_path / "task_library.db"))
     task_library_store.init_db()
     return tmp_path
 

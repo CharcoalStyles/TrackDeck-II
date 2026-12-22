@@ -4,7 +4,7 @@ utils/checkin_log.py
 Vault record of check-ins: one markdown file per local day at
 Check-ins/YYYY-MM-DD.md, one section per resolved check-in (time, prompt,
 the user's answer or "no answer"). Written when the check-in resolves;
-checkins.db keeps only scheduling/pending state. The user's answer is
+the checkins table keeps only scheduling/pending state. The user's answer is
 stored verbatim in a blockquote, so nothing a person types can break the
 section structure.
 """

@@ -16,15 +16,11 @@ that's not the only way you find out what happened:
   - Real failures (transcription errors, agent/tool errors) are reported
     via Gotify at high priority — see utils/notify.py.
   - Successes push a low-priority Gotify notification too (see
-    agent.runtime.run_agent), tagged with that turn's thread keyword —
-    e.g. "Copper Wolf, ..." — and are recorded in the event log
+    agent.runtime.run_agent) and are recorded in the event log
     (utils/event_log.py), which the evening message reads back.
 
-Every reply belongs to a thread, addressable later by a two-word keyword
-("Copper Wolf, actually make that 3pm") regardless of how long ago the
-original request happened — see agent/runtime.py and agent/keywords.py.
-Without a keyword prefix, the usual short inactivity window decides
-whether a request continues the most recent thread or starts a new one.
+A request continues the most recent thread if that was used in the last few
+minutes, otherwise it starts a new one (agent/runtime.py).
 
 Two optional form fields are testing conveniences — the ESP32 should never
 set either in production:
@@ -80,10 +76,10 @@ router = APIRouter()
 
 async def _transcribe_and_run(
     audio_path: str, one_shot: bool, checkin_id: str | None = None
-) -> tuple[str, str, str]:
+) -> tuple[str, str]:
     """
     Transcribe the given audio file and run it through the agent.
-    Returns (transcription, reply, keyword) — reply/keyword are "" if no
+    Returns (transcription, reply) — both "" if no
     speech was detected (not an error, just nothing to do). Raises on
     real failure; callers decide how to report that (Gotify for the
     fire-and-forget path, an HTTP error for the synchronous testing path).
@@ -96,7 +92,7 @@ async def _transcribe_and_run(
     transcription = transcribe_audio(audio_path)
 
     if not transcription:
-        return "", "", ""
+        return "", ""
 
     logger.info("Transcribed '%s': %s", audio_path, transcription)
 
@@ -106,10 +102,10 @@ async def _transcribe_and_run(
         # answer_checkin already logs and returns None, so we just fall
         # through to normal resolution below.
         if await checkin_jobs.answer_checkin(checkin_id, transcription):
-            return transcription, "", ""
+            return transcription, ""
 
     result = await run_agent(transcription, one_shot=one_shot, source="voice")
-    return transcription, result.reply, result.keyword
+    return transcription, result.reply
 
 
 async def _process_voice_note(audio_path: str, one_shot: bool, checkin_id: str | None = None) -> None:
@@ -118,7 +114,7 @@ async def _process_voice_note(audio_path: str, one_shot: bool, checkin_id: str |
     via Gotify since there's no HTTP response left to report them in.
     """
     try:
-        transcription, _, _ = await _transcribe_and_run(audio_path, one_shot, checkin_id)
+        transcription, _ = await _transcribe_and_run(audio_path, one_shot, checkin_id)
         if not transcription:
             logger.info("No speech detected in %s — discarding.", audio_path)
 
@@ -151,13 +147,13 @@ async def receive_note(
     # 2a. Testing path — wait for the full pipeline, return the result.
     if sync:
         try:
-            transcription, reply, keyword = await _transcribe_and_run(audio_path, one_shot, checkin_id)
+            transcription, reply = await _transcribe_and_run(audio_path, one_shot, checkin_id)
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Voice pipeline failed: {str(e)}")
 
         if not transcription:
-            return {"transcription": "", "reply": "(no speech detected)", "keyword": ""}
-        return {"transcription": transcription, "reply": reply, "keyword": keyword}
+            return {"transcription": "", "reply": "(no speech detected)"}
+        return {"transcription": transcription, "reply": reply}
 
     # 2b. Production path — hand off to the background task and respond
     #     immediately. The device doesn't wait for transcription, the

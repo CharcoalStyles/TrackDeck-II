@@ -12,7 +12,6 @@ from utils import checkin_log, checkins_store
 @pytest.fixture
 def env(monkeypatch, tmp_path):
     monkeypatch.setenv("VAULT_PATH", str(tmp_path / "vault"))
-    monkeypatch.setattr(checkins_store, "DB_PATH", str(tmp_path / "c.db"))
     monkeypatch.setattr(settings, "timezone", "UTC")
     checkins_store.init_db()
     return tmp_path
@@ -46,7 +45,7 @@ def test_missing_day_reads_empty(env):
     assert checkin_log.read_entries("2020-01-01") == []
 
 
-def test_answer_checkin_writes_vault_and_reflections_read_it_back(env, monkeypatch):
+def test_answer_checkin_writes_to_the_vault(env, monkeypatch):
     async def no_schedule(*a, **k):
         return None
 
@@ -54,10 +53,8 @@ def test_answer_checkin_writes_vault_and_reflections_read_it_back(env, monkeypat
     _fired_checkin()
     assert asyncio.run(checkin_jobs.answer_checkin("c1", "The walk was good")) is True
     assert asyncio.run(checkin_jobs.answer_checkin("c1", "again")) is False  # already resolved
-    now = int(time.time())
-    records = asyncio.run(checkin_jobs.reflections_between(now - 60, now + 60))
-    assert len(records) == 1
-    assert records[0]["status"] == "answered" and records[0]["answer"] == "The walk was good"
+    (entry,) = checkin_log.read_entries(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    assert entry["status"] == "answered" and entry["answer"] == "The walk was good"
 
 
 def test_skip_is_recorded_as_no_answer(env, monkeypatch):
@@ -67,9 +64,6 @@ def test_skip_is_recorded_as_no_answer(env, monkeypatch):
     monkeypatch.setattr(checkin_jobs, "_schedule_next", no_schedule)
     _fired_checkin("c2")
     asyncio.run(checkin_jobs.resolve_checkin("c2", outcome="skipped"))
-    now = int(time.time())
-    (record,) = asyncio.run(checkin_jobs.reflections_between(now - 60, now + 60))
-    assert record["status"] == "skipped" and record["answer"] is None
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     assert checkin_log.read_entries(today)[0]["status"] == "skipped"
 

@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { components } from '../api/schema'
 import Card from '../components/Card'
+import AlertSoundsCard from '../components/settings/AlertSoundsCard'
 import SaveStatus, { type SaveState } from '../components/SaveStatus'
 
 const TIMEZONES =
@@ -39,11 +39,11 @@ export default function SettingsPage() {
       <NotificationsCard data={data} onSaved={invalidate} />
       <PlanningCard data={data} onSaved={invalidate} />
       <SyncCard data={data} onSaved={invalidate} />
+      <AlertSoundsCard />
       <details className="rounded-xl border border-border bg-card p-4">
         <summary className="cursor-pointer text-lg font-semibold">Advanced</summary>
         <div className="mt-4 flex flex-col gap-4">
           <ContextBudgetCard data={data} onSaved={invalidate} />
-          <McpServersCard data={data} onSaved={invalidate} />
         </div>
       </details>
     </div>
@@ -63,7 +63,7 @@ function ModelsCard({ data, onSaved }: { data?: Settings; onSaved: () => void })
   const modelsQuery = useQuery({
     queryKey: ['lmstudio-models'],
     queryFn: async () => {
-      const { data } = await api.GET('/debug/lmstudio-models')
+      const { data } = await api.GET('/settings/models')
       return data
     },
   })
@@ -262,7 +262,7 @@ function useSettingsSave(onSaved: () => void, failMessage?: string) {
 function ScheduleGroup({ title, note, children }: { title: string; note: string; children: ReactNode }) {
   return (
     <section className="mt-5 border-t border-border pt-4 first-of-type:mt-3 first-of-type:border-t-0 first-of-type:pt-0">
-      <h3 className="text-base font-semibold">{title}</h3>
+      <h3 className="font-semibold">{title}</h3>
       <p className="mb-3 text-sm text-text-muted">{note}</p>
       {children}
     </section>
@@ -481,7 +481,7 @@ function NotificationsCard({ data, onSaved }: { data?: Settings; onSaved: () => 
       <h2 className="mb-1 text-lg font-semibold">Delivery</h2>
       <p className="mb-3 text-sm text-text-muted">
         Every scheduled message goes out by Gotify push and, when a recipient is set, by email
-        too (needs the SMTP_* env vars; test both on the Testing page). The base URL builds
+        too (needs the SMTP_* env vars; test both on the Admin page). The base URL builds
         the tap-to-open links in check-in pushes.
       </p>
       <FieldRow label="Email recipient">
@@ -593,13 +593,6 @@ function SyncCard({ data, onSaved }: { data?: Settings; onSaved: () => void }) {
         Save
       </button>
       <SaveStatus state={status.state} errorMessage={status.errorMessage} />
-      <p className="mt-3 text-sm text-text-muted">
-        Device alert sounds are managed on the{' '}
-        <Link to="/admin/alert-sounds" className="text-accent hover:underline">
-          alert sounds page
-        </Link>
-        .
-      </p>
     </Card>
   )
 }
@@ -673,80 +666,6 @@ function ContextBudgetCard({ data, onSaved }: { data?: Settings; onSaved: () => 
         Save
       </button>
       <SaveStatus state={status.state} errorMessage={status.errorMessage} />
-    </Card>
-  )
-}
-
-function McpServersCard({ data, onSaved }: { data?: Settings; onSaved: () => void }) {
-  const status = useSaveStatus()
-  const [value, setValue] = useState('')
-
-  useEffect(() => {
-    if (!data) return
-    try {
-      setValue(JSON.stringify(JSON.parse(data.mcp_servers || '{}'), null, 2))
-    } catch {
-      setValue(data.mcp_servers || '')
-    }
-  }, [data])
-
-  const mutation = useMutation({
-    mutationFn: async () => {
-      const { error } = await api.POST('/settings', { body: { mcp_servers: value } })
-      if (error) throw new Error()
-    },
-    onMutate: () => status.setState('saving'),
-    onSuccess: () => {
-      status.setErrorMessage(undefined)
-      status.setState('saved')
-      onSaved()
-    },
-    onError: () => status.setState('error'),
-  })
-
-  function handleSave() {
-    try {
-      JSON.parse(value || '{}')
-    } catch {
-      status.setErrorMessage('Not valid JSON.')
-      status.setState('error')
-      return
-    }
-    mutation.mutate()
-  }
-
-  return (
-    <Card>
-      <h2 className="mb-1 text-lg font-semibold">MCP Servers</h2>
-      <p className="mb-3 text-sm text-text-muted">
-        External MCP servers whose tools get added to the agent's toolset, as JSON:{' '}
-        <code className="rounded bg-card-alt px-1 py-0.5 text-xs">
-          {'{"name": {"enabled": true, "transport": "stdio", "command": "...", "args": [...]}}'}
-        </code>{' '}
-        for a local subprocess, or{' '}
-        <code className="rounded bg-card-alt px-1 py-0.5 text-xs">
-          {'{"transport": "streamable_http", "url": "..."}'}
-        </code>{' '}
-        for a remote one. Requires an app restart to take effect — the tool list is only built
-        once at startup.
-      </p>
-      <FieldRow label="Server config (JSON)">
-        <textarea
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          rows={6}
-          spellCheck={false}
-          className={`${inputClass} font-mono`}
-        />
-      </FieldRow>
-      <button type="button" onClick={handleSave} className={primaryBtnClass}>
-        Save
-      </button>
-      <SaveStatus
-        state={status.state}
-        errorMessage={status.errorMessage}
-        savedMessage="Saved — restart the app for this to take effect."
-      />
     </Card>
   )
 }

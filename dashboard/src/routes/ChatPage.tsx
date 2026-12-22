@@ -4,8 +4,8 @@ import { api } from '../api/client'
 import ChatWidget from '../components/chat/ChatWidget'
 
 // One conversation at a time: no thread list. Sending continues the most
-// recent thread (or starts one after the idle timeout, or on a spoken
-// keyword); "New chat" starts a fresh one on purpose.
+// recent thread (or starts one after the idle timeout); "New chat" starts a
+// fresh one on purpose.
 export default function ChatPage() {
   const [threadId, setThreadId] = useState<string | null>(null)
 

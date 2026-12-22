@@ -8,7 +8,6 @@ from utils import settings_store
 
 @pytest.fixture
 def settings_env(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings_store, "DB_PATH", str(tmp_path / "settings.db"))
     settings_store.init_db()
     for name in (
         "weekly_review_time", "monthly_review_timing", "monthly_review_evening_time",

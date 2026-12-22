@@ -24,7 +24,7 @@ authoritative for anything not obvious from the code itself:
    against its backend (FastAPI + LangGraph, in `../backend/` of this repo).
 
 Almost all firmware logic lives in `main/adhi-firmware.cpp`, with board support split out into
-`components/port_bsp` (display, codec, i2c, sdcard, power, adc, shtc3), `components/sync_proto`
+`components/port_bsp` (display, codec, i2c, sdcard, power, adc, shtc3 sleep-only), `components/sync_proto`
 (snapshot parsing, backoff, TZ apply — has host-native unit tests), `components/codec_board`
 (ES8311 abstraction), and `components/my_button`.
 

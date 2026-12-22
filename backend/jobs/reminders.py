@@ -61,8 +61,8 @@ async def fire_reminder(reminder_id: str) -> None:
 
 
 async def create_test_reminder(delay_seconds: int | None = None, alert_sound_id: str | None = None) -> str:
-    """Debug-only round-trip test (see main.py's POST /debug/reminder):
-    creates a real pending row in reminders.db and schedules it on the
+    """Round-trip test for the Admin page (routes/admin.py):
+    creates a real pending reminders row and schedules it on the
     shared scheduler, exercising the full store -> scheduler ->
     fire_reminder -> Gotify pipeline rather than faking any step.
     alert_sound_id optionally pins which alert sound the device should

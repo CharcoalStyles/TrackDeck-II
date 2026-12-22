@@ -28,7 +28,7 @@ def test_captures_append_in_order_and_round_trip(env):
     b = daily_notes.append_capture(WHEN.replace(hour=15), "## ask Sam\nabout the\n- [ ] fake item ^zzz")
     caps = daily_notes.read_captures("2026-10-22")
     assert [c["id"] for c in caps] == [a, b]
-    assert caps[0] == {"id": a, "time": "14:32", "text": "buy oat milk", "done": False}
+    assert caps[0] == {"id": a, "time": "14:32", "text": "buy oat milk", "done": False, "due": None}
     assert caps[1]["text"] == "## ask Sam about the - [ ] fake item ^zzz"
     text = daily_notes.daily_notes_file("2026-10-22").read_text()
     assert text.startswith("---\ntype: daily-notes\ndate: 2026-10-22\n---")
@@ -62,6 +62,17 @@ def test_jot_note_saves_the_raw_text_and_logs_provenance(env):
     assert daily_notes.read_captures(day)[0]["text"] == "call the dentist"
     ev = [e for e in event_log.read_events(day[:7]) if e["kind"] == "capture"][0]
     assert ev["source"] == "voice" and ev["via"] == "tool" and ev["capture_id"]
+
+
+def test_jot_note_works_out_the_due_day_and_says_it(env):
+    from freezegun import freeze_time
+
+    text = "pick up nappies for Finian sometime before the end of the week"
+    with freeze_time("2026-12-22 09:00:00"):
+        out = jot.jot_note.invoke({}, config={"configurable": {"user_text": text, "source": "voice"}})
+    assert out == "Saved to today's captures, due Sunday 27 December."
+    (capture,) = daily_notes.read_captures("2026-12-22")
+    assert capture["text"] == text and capture["due"] == "2026-12-27"
 
 
 def test_jot_note_without_text_is_an_error(env):
@@ -116,7 +127,7 @@ def test_voice_turn_with_no_tool_is_captured(agent_env):
     graph = _FakeGraph([HumanMessage(content="remember the blue folder"), AIMessage(content="Sure, I'll remember that!")])
     result = _run("remember the blue folder", graph, source="voice")
     day, month = _day_month()
-    assert result.reply == runtime.FALLBACK_CAPTURE_REPLY
+    assert result.reply == "Saved to today's captures."
     assert daily_notes.read_captures(day)[0]["text"] == "remember the blue folder"
     assert graph.config["configurable"]["user_text"] == "remember the blue folder"
     ev = [e for e in event_log.read_events(month) if e["kind"] == "interaction"][0]

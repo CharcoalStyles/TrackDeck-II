@@ -41,7 +41,7 @@ def test_error_later_resolved_by_retry_does_not_count():
     assert d(info=info) == (False, "short_draft")
 
 
-@pytest.mark.parametrize("tool_name", ["generate_schedule_blocks", "get_reflection_prompt", "fetch_webpage"])
+@pytest.mark.parametrize("tool_name", ["generate_schedule_blocks", "get_reflection_prompt"])
 def test_prose_tools_go_to_writer(tool_name):
     assert d(info=info_for(tool_name), one_shot=True) == (True, "prose_tool")
 
@@ -113,7 +113,6 @@ def test_shorten_and_tool_model_view():
 @pytest.fixture
 def enabled(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "lmstudio_writer_model", "gemma-test")
-    monkeypatch.setattr(writer_log, "DB_PATH", str(tmp_path / "w.db"))
     writer_log.init_db()
     calls = []
 

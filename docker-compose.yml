@@ -34,7 +34,7 @@ services:
         GIT_SHA: ${GIT_SHA:-}
     container_name: pa-assistant
     # Run as this host user instead of root, so everything it writes to the
-    # bind-mounted ./data/... paths below (memory.db, ...) comes
+    # bind-mounted ./data/... paths below (app.db, ...) comes
     # out owned by you, not root — matches PUID/PGID below, which setup.sh
     # auto-fills from `id -u`/`id -g`. The 1000 fallback only matters if
     # setup.sh was skipped.
@@ -43,23 +43,14 @@ services:
       - "${ASSISTANT_PORT:-8000}:8000"
     volumes:
       # Persist SQLite outside the container so they survive
-      # rebuilds. Targets are /app/data/... (not /app/...) because every
-      # store resolves its path as "data/<name>" relative to cwd (WORKDIR
+      # rebuilds. Targets are /app/data/... (not /app/...) because the
+      # app resolves each path as "data/<name>" relative to cwd (WORKDIR
       # /app below) — local dev does the same relative to the repo root,
       # so both run modes always agree on a single ./data/ location.
+      - ./data/app.db:/app/data/app.db
+      # Chat thread checkpoints only; safe to wipe (reset_knowledge.sh).
       - ./data/memory.db:/app/data/memory.db
-      - ./data/reminders.db:/app/data/reminders.db
-      - ./data/checkins.db:/app/data/checkins.db
-      - ./data/settings.db:/app/data/settings.db
-      - ./data/alert_sounds.db:/app/data/alert_sounds.db
       - ./data/alert_sounds:/app/data/alert_sounds
-      - ./data/device_errors.db:/app/data/device_errors.db
-      - ./data/device_state.db:/app/data/device_state.db
-      # Split-model decision log and planning stores: without these a
-      # rebuild silently erases the evidence for why a turn went the way
-      # it did.
-      - ./data/writer_log.db:/app/data/writer_log.db
-      - ./data/task_library.db:/app/data/task_library.db
       # Append-only event log (utils/event_log.py): what was said, which tools
       # ran, captures and their provenance.
       - ./data/logs:/app/data/logs

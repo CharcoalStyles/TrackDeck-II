@@ -8,36 +8,24 @@ Factored out of main.py so both the /text route and the fire-and-forget
 run_agent() call, without voice.py needing to import from main.py
 (which would be circular, since main.py mounts voice.py's router).
 
-Thread resolution has two layers:
-  1. Keyword addressing — a spoken prefix ("Copper Wolf, ...") always
-     reopens that specific thread, regardless of how long ago it was
-     last used. Keywords are generated (not chosen) when a new thread
-     starts, and stay addressable until the evening message job sweeps them at
-     end of day (see jobs/evening.py).
-  2. Recency — with no keyword prefix, falls back to the original
-     inactivity rule: continue the most recent thread if used within
-     SESSION_TIMEOUT_SECONDS, otherwise start a new one.
-Keyword addressing always takes priority over recency when both could
-apply.
+Thread resolution is by recency: continue the most recent thread if it was
+used within SESSION_TIMEOUT_SECONDS, otherwise start a new one.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import sqlite3
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 
 from fastapi import HTTPException
 
 from langchain_core.messages.utils import count_tokens_approximately
 
 from agent.graph import get_fixed_overhead_tokens, get_prompt_version
-from agent.keywords import generate_keyword, match_keyword_prefix
 from agent.settings import settings
-from agent.tools.jot import save_capture
+from agent.tools.jot import save_capture, saved_reply
 from agent.writer import current_turn
 from utils import event_log
 from utils.event_log import log_event
@@ -48,24 +36,14 @@ from utils.notify import send_gotify, notify_error
 
 logger = logging.getLogger(__name__)
 
-# A new default thread starts if more than this many seconds pass with
-# no request and no keyword-addressed continuation.
+# A new thread starts if more than this many seconds pass with no request.
 SESSION_TIMEOUT_SECONDS = 5 * 60
-
-
-@dataclass
-class ThreadInfo:
-    thread_id: str
-    keyword: str
-    last_activity: float
 
 
 class AppState:
     graph = None
     default_thread_id: str | None = None
     default_last_activity: float = 0.0
-    threads: dict[str, ThreadInfo] = {}
-    keywords: dict[str, str] = {}  # keyword -> thread_id
 
 
 app_state = AppState()
@@ -94,108 +72,25 @@ def prune_thread_locks() -> int:
     return len(stale)
 
 
-def _start_new_thread(now: float) -> ThreadInfo:
-    # int(now) alone can collide if two threads are created within the
-    # same wall-clock second (e.g. rapid testing) — the random suffix
-    # guarantees uniqueness regardless of timing.
-    thread_id = f"session_{int(now)}_{uuid.uuid4().hex[:6]}"
-    keyword = generate_keyword(app_state.keywords)
-    info = ThreadInfo(thread_id=thread_id, keyword=keyword, last_activity=now)
-    app_state.threads[thread_id] = info
-    app_state.keywords[keyword] = thread_id
-    return info
-
-
-def create_new_thread() -> ThreadInfo:
-    """
-    Explicitly mint a new addressable thread with no message sent yet —
-    used by the main chat page's "New Chat" button, so a fresh thread
-    shows up in the sidebar immediately rather than only appearing after
-    the first reply. Threads made this way are identical to ones started
-    by voice — same keyword addressing, same nightly sweep, no special
-    casing by origin.
-    """
+def create_new_thread() -> str:
+    """Start a new thread and make it the one the next request continues.
+    Also what the chat page's "New chat" button calls before any message is
+    sent."""
     now = time.time()
-    info = _start_new_thread(now)
-    app_state.default_thread_id = info.thread_id
+    # int(now) alone can collide if two threads are created within the same
+    # second; the random suffix guarantees uniqueness.
+    app_state.default_thread_id = f"session_{int(now)}_{uuid.uuid4().hex[:6]}"
     app_state.default_last_activity = now
-    return info
+    return app_state.default_thread_id
 
 
-def create_background_thread() -> ThreadInfo:
-    """
-    Mint a new addressable thread without touching the default/recency
-    pointer (app_state.default_thread_id/default_last_activity) — for
-    threads created by a background process (jobs/checkin.py firing a
-    mental-health check-in prompt) rather than direct user action.
-
-    create_new_thread() is NOT a substitute here: it deliberately hijacks
-    the default thread pointer for the dashboard's "New Chat" button, which
-    would misroute the user's next unprefixed voice command into a
-    check-in's thread instead of their actual last conversation.
-    """
-    return _start_new_thread(time.time())
-
-
-def list_threads() -> list[ThreadInfo]:
-    """All currently addressable threads, most recently active first."""
-    return sorted(app_state.threads.values(), key=lambda t: t.last_activity, reverse=True)
-
-
-def _last_sweep_boundary(now: float) -> float:
-    """The most recent moment jobs/evening.py's nightly sweep would have
-    fired (today's settings.evening_time, or yesterday's if that hasn't
-    happened yet today) — mirrors CronTrigger's own daily-firing logic."""
-    tz = settings.zoneinfo()
-    now_local = datetime.fromtimestamp(now, tz)
-    hour, minute = (int(p) for p in settings.evening_time.split(":"))
-    boundary = now_local.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if boundary > now_local:
-        boundary -= timedelta(days=1)
-    return boundary.timestamp()
-
-
-async def rehydrate_threads_from_checkpoints() -> int:
-    """
-    Rebuilds app_state.threads/keywords from memory.db on startup — without
-    this, the dashboard sidebar (GET /threads, sourced purely from those
-    in-process dicts) shows no conversations after every restart even
-    though memory.db itself is untouched (see CLAUDE.md's known
-    limitations note). Only restores threads created after the most recent
-    evening sweep boundary, since that sweep unconditionally clears
-    app_state.threads/keywords once a day (jobs/evening.py) and memory.db's
-    checkpoint rows are never deleted — this reproduces exactly what the
-    in-memory dict would still hold had the process never restarted,
-    rather than resurrecting the entire history every restart.
-
-    Keywords aren't recoverable (never persisted anywhere), so each
-    restored thread gets a freshly generated one via the same
-    generate_keyword() normal thread creation uses.
-    """
-    boundary = _last_sweep_boundary(time.time())
-    checkpoints = await list_checkpoint_thread_ids()
-
-    restored = []
-    for row in checkpoints:
-        thread_id = row["thread_id"]
-        parts = thread_id.split("_")
-        if len(parts) != 3 or parts[0] != "session" or not parts[1].isdigit():
-            continue  # not a normal addressable thread (e.g. "day_planning:<date>")
-        created_at = float(parts[1])
-        if created_at < boundary:
-            continue
-        keyword = generate_keyword(app_state.keywords)
-        info = ThreadInfo(thread_id=thread_id, keyword=keyword, last_activity=created_at)
-        app_state.threads[thread_id] = info
-        app_state.keywords[keyword] = thread_id
-        restored.append(info)
-
-    if restored:
-        latest = max(restored, key=lambda t: t.last_activity)
-        app_state.default_thread_id = latest.thread_id
-        app_state.default_last_activity = latest.last_activity
-
-    return len(restored)
+def resolve_thread() -> str:
+    """The thread a request without an explicit thread_id belongs to."""
+    now = time.time()
+    if app_state.default_thread_id is None or now - app_state.default_last_activity > SESSION_TIMEOUT_SECONDS:
+        return create_new_thread()
+    app_state.default_last_activity = now
+    return app_state.default_thread_id
 
 
 async def get_thread_messages(thread_id: str) -> list[dict]:
@@ -230,72 +125,6 @@ async def get_thread_messages(thread_id: str) -> list[dict]:
             history.append({"role": "assistant", "content": content})
         # msg_type == "tool" (tool results) intentionally skipped
     return history
-
-
-def _list_checkpoint_thread_ids_sync() -> list[dict]:
-    conn = sqlite3.connect("data/memory.db")
-    try:
-        rows = conn.execute(
-            "SELECT thread_id, MAX(checkpoint_id) AS latest_checkpoint_id "
-            "FROM checkpoints GROUP BY thread_id ORDER BY 2 DESC"
-        ).fetchall()
-    except sqlite3.OperationalError:
-        # Fresh memory.db, no checkpoints table yet — no thread has run a
-        # turn through the graph since this file was created.
-        rows = []
-    finally:
-        conn.close()
-    return [{"thread_id": r[0], "latest_checkpoint_id": r[1]} for r in rows]
-
-
-async def list_checkpoint_thread_ids() -> list[dict]:
-    """
-    Every thread_id that has ever run a turn through the graph, straight
-    from memory.db's checkpoints table — independent of app_state.threads,
-    which only holds currently-addressable threads and is swept nightly
-    (jobs/evening.py). Used by the thread-debug dashboard page so a thread
-    from before today's sweep (or before the last app restart) is still
-    reachable, not just what GET /threads shows. Most recently active
-    first (checkpoint_id is monotonically increasing per thread).
-    """
-    return await asyncio.to_thread(_list_checkpoint_thread_ids_sync)
-
-
-async def get_thread_debug(thread_id: str) -> dict:
-    """
-    Unfiltered per-thread history for the thread-debug dashboard page —
-    unlike get_thread_messages (which drops tool-call/tool-result messages
-    since they don't render as chat bubbles), this keeps every message so
-    tool calls and their results are visible.
-    """
-    if app_state.graph is None:
-        raise HTTPException(status_code=503, detail="Agent not initialised")
-
-    config = {"configurable": {"thread_id": thread_id}}
-    snapshot = await app_state.graph.aget_state(config)
-    messages = snapshot.values.get("messages", []) if snapshot else []
-
-    turns = []
-    opening_message = None
-    for m in messages:
-        msg_type = getattr(m, "type", None)
-        entry = {"type": msg_type, "content": stringify_content(getattr(m, "content", None))}
-        if msg_type == "ai" and getattr(m, "tool_calls", None):
-            entry["tool_calls"] = [
-                {"name": tc["name"], "args": tc["args"]} for tc in m.tool_calls
-            ]
-        elif msg_type == "tool":
-            entry["tool_name"] = getattr(m, "name", None)
-            entry["tool_call_id"] = getattr(m, "tool_call_id", None)
-        turns.append(entry)
-        if opening_message is None and msg_type == "human":
-            opening_message = entry["content"]
-
-    return {
-        "thread_id": thread_id,
-        "opening_message": opening_message,
-        "turns": turns,
-    }
 
 
 async def get_thread_size(thread_id: str) -> dict:
@@ -334,52 +163,10 @@ async def clear_thread(thread_id: str) -> None:
     await app_state.graph.checkpointer.adelete_thread(thread_id)
 
 
-def resolve_thread(text: str) -> tuple[str, str, str]:
-    """
-    Figures out which thread `text` belongs to, and strips any keyword
-    prefix from it before it's sent to the agent.
-
-    Returns (thread_id, keyword, cleaned_text).
-    """
-    now = time.time()
-
-    matched_keyword, cleaned_text = match_keyword_prefix(text, app_state.keywords)
-    if matched_keyword is not None:
-        thread_id = app_state.keywords[matched_keyword]
-        info = app_state.threads.get(thread_id)
-        if info is not None:
-            info.last_activity = now
-            app_state.default_thread_id = thread_id
-            app_state.default_last_activity = now
-            return thread_id, matched_keyword, cleaned_text
-        # Keyword pointed at a thread that's since been cleared (shouldn't
-        # normally happen — the keyword and thread are cleared together —
-        # but fall through to normal resolution rather than erroring.
-
-    stale = (
-        app_state.default_thread_id is None
-        or app_state.default_thread_id not in app_state.threads
-        or (now - app_state.default_last_activity) > SESSION_TIMEOUT_SECONDS
-    )
-    if stale:
-        info = _start_new_thread(now)
-        app_state.default_thread_id = info.thread_id
-    else:
-        info = app_state.threads[app_state.default_thread_id]
-        info.last_activity = now
-
-    app_state.default_last_activity = now
-    return info.thread_id, info.keyword, text
-
-
-FALLBACK_CAPTURE_REPLY = "Saved to today's captures."
-
-
 @dataclass
 class AgentResult:
     reply: str
     thread_id: str
-    keyword: str
 
 
 STEP_RESULT_MAX_CHARS = 4000
@@ -411,13 +198,11 @@ async def run_agent(
 ) -> AgentResult:
     """
     Runs one turn through the agent graph and returns the reply, along
-    with which thread it landed in and that thread's keyword.
+    with which thread it landed in.
 
-    If thread_id isn't given, it's resolved automatically: a keyword
-    prefix in `text` takes priority, otherwise the recency rule applies.
-    Passing thread_id explicitly (e.g. manual testing, or a fixed thread
-    like "day_planning:<date>") skips keyword resolution entirely and
-    uses that thread as-is.
+    If thread_id isn't given, the recency rule picks it (resolve_thread).
+    Passing it explicitly (the chat page, or a fixed thread like
+    "day_planning:<date>") uses that thread as-is.
 
     mode switches the system prompt into a different active behavior —
     see agent/graph.py's MODE_TOOL_NAMES/DAY_PLANNING_ADDENDUM.
@@ -429,36 +214,23 @@ async def run_agent(
     if app_state.graph is None:
         raise HTTPException(status_code=503, detail="Agent not initialised")
 
-    if thread_id is not None:
-        cleaned_text = text
-        info = app_state.threads.get(thread_id)
-        keyword = info.keyword if info else ""
-    else:
-        thread_id, keyword, cleaned_text = resolve_thread(text)
+    if thread_id is None:
+        thread_id = resolve_thread()
 
-    if not cleaned_text.strip():
-        # A keyword-only utterance (e.g. an accidental double button-press)
-        # — nothing was actually said beyond the callsign. resolve_thread
-        # has already done the reconnect (last_activity, default thread).
-        # Treat this as a no-op: skip the LLM call, the memory embed, and
-        # the Gotify push, none of which should fire for a turn that
-        # carried no real content.
-        return AgentResult(
-            reply=f'Reconnected to "{keyword}".' if keyword else "Ready.",
-            thread_id=thread_id,
-            keyword=keyword,
-        )
+    if not text.strip():
+        # e.g. an accidental double button-press: skip the LLM call and the push.
+        return AgentResult(reply="Ready.", thread_id=thread_id)
 
     config = {"configurable": {
         "thread_id": thread_id, "one_shot": one_shot, "mode": mode,
-        "user_text": cleaned_text, "source": source,
+        "user_text": text, "source": source,
     }}
 
     interaction = event_log.begin_interaction()
     try:
         async with get_thread_lock(thread_id):
             result = await app_state.graph.ainvoke(
-                {"messages": [{"role": "user", "content": cleaned_text}]},
+                {"messages": [{"role": "user", "content": text}]},
                 config=config,
             )
             for msg in result["messages"]:
@@ -477,14 +249,13 @@ async def run_agent(
         fallback_capture = (one_shot or source == "voice") and mode is None and not turn.tool_calls
         if fallback_capture:
             try:
-                save_capture(cleaned_text, source=source, via="fallback")
-                reply = FALLBACK_CAPTURE_REPLY
+                reply = saved_reply(save_capture(text, source=source, via="fallback"))
             except OSError as e:
                 logger.error("Fallback capture failed: %s", e)
                 notify_error("Could not save a voice capture", e)
         log_event(
             "interaction", interaction_id=interaction.id, source=source, thread_id=thread_id,
-            one_shot=one_shot, mode=mode, timezone=settings.timezone, user_text=cleaned_text,
+            one_shot=one_shot, mode=mode, timezone=settings.timezone, user_text=text,
             tools=[_truncate_step(step) for step in turn.steps],
             reply=reply, reply_by=_reply_by(interaction.reply_route, fallback_capture),
             fallback_capture=fallback_capture,
@@ -494,13 +265,12 @@ async def run_agent(
     finally:
         event_log.end_interaction()
 
-    summary = f"User: {cleaned_text}\nAssistant: {reply}"
-    label = f"Assistant [{keyword}]" if keyword else "Assistant"
+    summary = f"User: {text}\nAssistant: {reply}"
     # Priority 3 keeps this in Android's low-importance channel (silent,
     # shows in the shade) rather than the default channel (sound +
     # heads-up) — see the notes on Gotify priority tiers. Errors from
     # utils.notify.notify_error stay at priority 8, which is the tier
     # meant to interrupt you.
-    await asyncio.to_thread(send_gotify, label, summary, priority=3)
+    await asyncio.to_thread(send_gotify, "Assistant", summary, priority=3)
 
-    return AgentResult(reply=reply, thread_id=thread_id, keyword=keyword)
+    return AgentResult(reply=reply, thread_id=thread_id)

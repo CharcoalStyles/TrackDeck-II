@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api/client'
-import Card from '../components/Card'
-import SaveStatus, { type SaveState } from '../components/SaveStatus'
+import { api } from '../../api/client'
+import Card from '../Card'
+import SaveStatus, { type SaveState } from '../SaveStatus'
 
 function formatSize(bytes: number) {
   return `${(bytes / 1024).toFixed(0)} KB`
@@ -11,7 +11,7 @@ function formatDate(epochSeconds: number) {
   return new Date(epochSeconds * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-export default function AlertSoundsPage() {
+export default function AlertSoundsCard() {
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [status, setStatus] = useState<SaveState>('idle')
@@ -76,37 +76,33 @@ export default function AlertSoundsPage() {
   const sounds = soundsQuery.data ?? []
 
   return (
-    <div className="flex flex-col gap-4">
-      <Card>
-        <h2 className="mb-1 text-lg font-semibold">Upload Alert Sound</h2>
-        <p className="mb-3 text-sm text-text-muted">
-          Upload an MP3 or WAV clip — it's converted to the 16kHz/16-bit mono PCM WAV the ESP32-S3
-          needs, then picked up automatically on the device's next sync. Clips over 30s are
-          rejected.
-        </p>
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <input ref={fileInputRef} type="file" accept="audio/*" className="text-sm text-text-muted" />
-          <button
-            type="button"
-            onClick={handleUpload}
-            className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover"
-          >
-            Upload &amp; Convert
-          </button>
-        </div>
-        <SaveStatus state={status} errorMessage={errorMessage} />
-      </Card>
+    <Card>
+      <h2 className="mb-1 text-lg font-semibold">Alert sounds</h2>
+      <p className="mb-3 text-sm text-text-muted">
+        Upload an MP3 or WAV clip — it's converted to the 16kHz/16-bit mono PCM WAV the ESP32-S3
+        needs, then picked up automatically on the device's next sync. Clips over 30s are
+        rejected.
+      </p>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <input ref={fileInputRef} type="file" accept="audio/*" className="text-sm text-text-muted" />
+        <button
+          type="button"
+          onClick={handleUpload}
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover"
+        >
+          Upload &amp; Convert
+        </button>
+      </div>
+      <SaveStatus state={status} errorMessage={errorMessage} />
 
       {sounds.length === 0 ? (
-        <Card>
-          <p className="text-sm text-text-muted">
-            {soundsQuery.isPending ? 'Loading...' : 'No alert sounds uploaded yet.'}
-          </p>
-        </Card>
+        <p className="mt-3 text-sm text-text-muted">
+          {soundsQuery.isPending ? 'Loading...' : 'No alert sounds uploaded yet.'}
+        </p>
       ) : (
         sounds.map((sound) => (
-          <Card key={sound.id}>
-            <h2 className="mb-1 text-lg font-semibold">{sound.display_name}</h2>
+          <section key={sound.id} className="mt-4 border-t border-border pt-4">
+            <h3 className="mb-1 font-semibold">{sound.display_name}</h3>
             <p className="mb-3 text-sm text-text-muted">
               {sound.duration_seconds.toFixed(1)}s · {formatSize(sound.size_bytes)} · added{' '}
               {formatDate(sound.created_at)}
@@ -134,9 +130,9 @@ export default function AlertSoundsPage() {
             >
               Delete
             </button>
-          </Card>
+          </section>
         ))
       )}
-    </div>
+    </Card>
   )
 }

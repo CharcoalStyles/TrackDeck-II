@@ -15,7 +15,7 @@ ESP32-S3 (push-to-talk) ──┐
                            ├──> FastAPI (main.py) ──> LangGraph agent (agent/graph.py)
 Browser dashboard ─────────┘         │                        │
                                       │                        ├──> LM Studio: tool model + writer model
-                              APScheduler                      ├──> 19 tools
+                              APScheduler                      ├──> 17 tools
                               (morning, evening, weekly,        └──> Event log (data/logs/*.jsonl)
                                monthly, bedtime, reminders,
                                check-ins, calendar sync)
@@ -31,7 +31,9 @@ Radicale (CalDAV) <────────────────────�
 - **Captures.** Say or type something to remember. The tool model saves it as a line in today's
   `Daily Notes/` file. If a one-shot or voice turn ends without any tool being chosen, the words are
   saved anyway ("Saved to today's captures."), so nothing spoken is lost. Captures can be ticked
-  off, edited, deleted, or converted into a calendar event or reminder from the dashboard.
+  off, edited, deleted, or converted into a calendar event or reminder from the dashboard. One with a
+  deadline in it ("pick up nappies before the end of the week") gets a due day: it shows on the
+  dashboard and in every morning message until ticked, with one push at midday on the day itself.
 - **Calendar.** Add, move, update, delete and look up events by voice or text (plain CalDAV; any
   server works, Radicale is bundled). The dashboard's Today pane shows any day and edits events
   directly.
@@ -45,8 +47,7 @@ Radicale (CalDAV) <────────────────────�
   around your fixed commitments. Ad hoc, run when you want it (the dashboard's Day planning page).
 - **Messages.** A morning day-ahead message, an evening message, a Sunday weekly review and a
   monthly review, by Gotify and email.
-- **Weather and web.** Open-Meteo forecasts, SearXNG search and page fetching (web search is cut in
-  the rebuild plan and goes in Phase 1).
+- **Weather.** Open-Meteo forecasts.
 
 ### The messages
 
@@ -55,17 +56,16 @@ All context for these is gathered by ordinary code that reads vault files by dat
 
 | Message | When | Contents |
 |---|---|---|
-| Morning | `morning_time` | Today's calendar and reminders, today's and tomorrow's weather, yesterday's unticked captures, a heads-up on tomorrow |
-| Evening | `evening_time` | Bedtime, unticked captures, tomorrow. Built by code with no model call. It deliberately does not recap the day: the assistant cannot know what you did, so it would invent |
+| Morning | `morning_time` | Today's calendar and reminders, today's and tomorrow's weather, every unticked capture (soonest due first), a heads-up on tomorrow |
+| Evening | `evening_time` | Bedtime, unticked captures (naming any overdue or due by tomorrow), tomorrow. Built by code with no model call. It deliberately does not recap the day: the assistant cannot know what you did, so it would invent |
 | Weekly review | Sunday, `weekly_review_time` | What the week held, what stayed open, a couple of things to decide. A pattern counts only if it shows on 3 or more separate days |
 | Monthly review | last evening or first morning (`monthly_review_timing`) | Built from the month's weekly reviews and daily commentary |
 
-The evening message is also the nightly housekeeping run: it sweeps the thread/keyword registry,
+The evening message is also the nightly housekeeping run: it ends the current thread and clears
 stale thread locks and old raw voice recordings, even when the message itself failed. With
 `daily_commentary` on (the default) its text is saved to `Reviews/Daily/`. Reviews are saved under
 `Reviews/Weekly/` and `Reviews/Monthly/`; Gotify gets a shortened version, email the full text.
-`POST /debug/morning`, `/debug/evening`, `/debug/weekly-review`, `/debug/monthly-review` run each on
-demand.
+The Admin page runs each on demand.
 
 ## Where your data lives
 
@@ -73,16 +73,15 @@ Deleting a database must lose only transient state, never content.
 
 | What | Where |
 |---|---|
-| Captures | `Daily Notes/YYYY-MM-DD.md`, lines like `- [ ] 14:32 buy stamps ^a1b2c3d4` |
+| Captures | `Daily Notes/YYYY-MM-DD.md`, lines like `- [ ] 14:32 buy stamps ^a1b2c3d4`, with `📅 2026-12-27` before the id when it has a due day |
 | Check-in answers | `Check-ins/YYYY-MM-DD.md`, one file per day |
 | Daily / weekly / monthly reviews | `Reviews/Daily/`, `Reviews/Weekly/`, `Reviews/Monthly/` |
 | Planning notes | `planning-YYYY-MM-DD.md` at the vault root |
 | Calendar | CalDAV (Radicale) |
 | What happened and where it came from | `data/logs/events-YYYY-MM.jsonl` |
-| Settings | `settings.db` |
-| Reminders, task library, check-in scheduling | `reminders.db`, `task_library.db`, `checkins.db` |
-| Device state, errors, alert sounds | `device_state.db`, `device_errors.db`, `alert_sounds.db` + `alert_sounds/` |
-| Thread checkpoints, writer routing log | `memory.db`, `writer_log.db` |
+| Settings, reminders, task library, check-in scheduling, device state and errors, writer log | `data/app.db` |
+| Alert sounds | `data/alert_sounds/`, catalogued in `app.db` |
+| Thread checkpoints | `data/memory.db` |
 
 The **event log** is an append-only JSON-lines file per month recording each interaction (what was
 said, which tools ran, the reply, the channel), each capture (with where it came from: voice or
@@ -102,17 +101,16 @@ Local only, via LM Studio's OpenAI-compatible endpoint.
 writes get a reply built in code from the tool result (`route=template`), so the confirmation
 always states the date and time that was actually saved. A reply claiming a change that no tool
 made is replaced with "I haven't changed anything". Every routing decision is recorded in
-`writer_log.db` (`GET /debug/writer-log`). Set `lmstudio_writer_model` blank to turn the writer off.
+the writer log (on the Admin page). Set `lmstudio_writer_model` blank to turn the writer off.
 
 ### Guards on writes
 
 A 1.2B model copies stale dates and invents confirmations, so writes are checked in code: a start
 time in the past is refused with today's date in the error, a date is corrected when the user said
-exactly one of tonight/today/tomorrow, search queries lose dates and weekdays the user never said,
-and a write in the same batch as a search is held back one step so it can use the results. These
-are deliberate; don't loosen them.
+exactly one of tonight/today/tomorrow, and a guessed start time is called a guess. These are
+deliberate; don't loosen them.
 
-## The 19 tools
+## The 17 tools
 
 | Group | Tools |
 |---|---|
@@ -120,18 +118,15 @@ are deliberate; don't loosen them.
 | Reminders and timers | `set_reminder`, `set_timer`, `list_reminders`, `cancel_reminder` |
 | Planning | `add_planning_task`, `generate_schedule_blocks` |
 | Weather | `get_current_weather`, `get_weather_forecast`, `get_range_forecast` |
-| Other | `get_reflection_prompt`, `jot_note`, `fetch_webpage` |
-| Web search (MCP) | `search_web` |
+| Other | `get_reflection_prompt`, `jot_note` |
 
 `jot_note` takes no arguments: the app saves the user's exact words, so the model only has to pick
 the tool. `tests/test_tool_registry.py` pins this set.
 
-## Threads and keywords
+## Threads
 
 A request joins the most recently used thread if it was active in the last five minutes, otherwise
-it starts a new one. Every thread also gets a two-word keyword ("Copper Wolf"); saying it first
-reopens that thread whatever its age. Matching is fuzzy to tolerate mis-transcription. Keywords are
-freed each night by the evening job.
+it starts a new one.
 
 ## Voice
 
@@ -158,14 +153,14 @@ The response is a stateless 24-hour snapshot:
 - alert-sound metadata, diffed so the device fetches only new or changed files
 
 Optional telemetry in the request body (`battery_mv`, `wake_reason`, `firmware_version`,
-`rssi_dbm`, `time_awake_ms`, `reset_reason`) is stored in `device_state.db` and shown on the Testing
+`rssi_dbm`, `time_awake_ms`, `reset_reason`) is stored and shown on the Admin
 page. `POST /device/error` is a separate channel so failures are reported even when sync never
 succeeds; each occurrence is logged, and repeat pushes of the same type are suppressed for 30
-minutes. `GET /debug/device-sync` and `GET /debug/device-state` show the payload and telemetry.
+minutes.
 
 ## Alert sounds
 
-Upload audio on the Alert sounds page (`/admin/alert-sounds`). Files are transcoded to 16 kHz
+Upload audio on the Settings page. Files are transcoded to 16 kHz
 16-bit mono WAV and catalogued by hash; the device picks one at random when nudging about a
 reminder. The chime sound used by day-planning boundary reminders is chosen on the Settings page.
 
@@ -178,31 +173,30 @@ separate trust boundary from the dashboard's auth.
 
 **Calendar reminder sync.** CalDAV has no push, so `jobs/calendar_sync.py` polls every
 `calendar_sync_interval_minutes` (default 30) and once at startup. Turning on an event's own
-reminder (a `VALARM`) opts it in; each becomes a row in `reminders.db` keyed by event UID, so
+reminder (a `VALARM`) opts it in; each becomes a reminder keyed by event UID, so
 re-syncing an unchanged event is a no-op. An event pushed beyond the lookahead is checked directly
 before its reminder is cancelled, and a reminder cancelled by hand stays cancelled. Only UTC
 (`Z`-suffixed) start times are understood; an event written with a floating or TZID-local start is
-skipped. `POST /debug/calendar-sync` runs a pass now.
+skipped. The Admin page runs a pass now.
 
 ## Dashboard
 
 A React and TypeScript single-page app, served by FastAPI from its built `dist/`.
 
 - **Home** — a Today pane (any day, with navigation; add, edit and delete events) beside the
-  Captures list
-- **Captures** — all captures by day, with voice/dashboard badges, tick, edit, delete and convert
+  Captures list (due days, voice badges, tick, edit, delete and convert)
 - **Chat** — a deliberately small chat page
-- **Day planning**, **Reminders**, **Reflection**
-- **Settings** — the settings listed below
-- **Admin** — Testing (trigger jobs, device payload and telemetry), Check-ins, Alert sounds,
-  Errors, Thread debug
+- **Reminders**
+- **Day planning** — the task library, building a schedule, and how the day went
+- **Settings** — the settings listed below, and alert sounds
+- **Admin** — run a job now, device telemetry, recent device errors, writer log
 
 `static/checkin.html` is the one page outside the SPA: the magic-link check-in page reached from a
 push notification, with no session.
 
 ## Settings
 
-All live-editable on the Settings page (`GET/POST /settings`), persisted to `settings.db`, and
+All live-editable on the Settings page (`GET/POST /settings`), persisted to `app.db`, and
 loaded at startup. Job times reschedule immediately when saved.
 
 | Group | Settings |
@@ -213,9 +207,9 @@ loaded at startup. Job times reschedule immediately when saved.
 | Notifications | `gotify_url`, `gotify_token` (write-only), `public_base_url` |
 | Sync | `calendar_sync_interval_minutes`, `device_poll_interval_seconds` |
 | Models | `lmstudio_chat_model`, `lmstudio_writer_model`, `max_history_tokens` |
-| Other | `mcp_servers` (JSON; seeds a SearXNG server from `SEARXNG_URL`), `planning_template_note_id`, `chime_alert_sound_id` |
+| Other | `planning_template_note_id`, `chime_alert_sound_id` |
 
-Env vars only seed these on first run; once saved, `settings.db` wins.
+Env vars only seed these on first run; once saved, the saved value wins.
 
 ## Authentication
 
@@ -302,7 +296,7 @@ To use an external CalDAV server, point `CALDAV_URL` at it.
 
 See `.env.example` for the full list with explanations. In short: `LMSTUDIO_OPENAI_URL`,
 `LMSTUDIO_CHAT_MODEL`, `LMSTUDIO_WRITER_MODEL` and optionally `LMSTUDIO_MANAGEMENT_URL` (lets the app
-read the model's real context length and list downloaded models); `CALDAV_*`; `SEARXNG_URL`;
+read the model's real context length and list downloaded models); `CALDAV_*`;
 `GOTIFY_URL`, `GOTIFY_TOKEN`, `PUBLIC_BASE_URL`; `SMTP_*` and `EMAIL_TO`; `VAULT_PATH`;
 `EVENT_LOG_DIR`; the auth variables above; `LOG_LEVEL`.
 
@@ -318,9 +312,6 @@ backend is running.
 
 ## Known limitations
 
-- Threads and their keywords are swept nightly regardless of origin, so a dashboard conversation
-  has the same one-day lifespan as a voice keyword. Deliberate.
-- In-memory thread and keyword state is not covered by `reset_knowledge.sh`; it clears on restart.
 - Calendar reminder sync skips events with floating or TZID-local start times.
 - The unit and route tests are broad, but the full voice-to-device path has been verified by hand,
   not in the suite.

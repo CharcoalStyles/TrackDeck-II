@@ -2,7 +2,6 @@ import utils.reminders_store as reminders_store
 
 
 def _use_temp_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(reminders_store, "DB_PATH", str(tmp_path / "reminders.db"))
     reminders_store.init_db()
 
 

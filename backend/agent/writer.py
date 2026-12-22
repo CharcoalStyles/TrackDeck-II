@@ -62,7 +62,7 @@ TEMPLATE_TOOLS = {
 }
 _RESULT_LEAD_RE = re.compile(r"^Event (?:added|updated|deleted) successfully\.(?: UID: \S+?\.)?\s*")
 # Tools whose output the user needs turned into real prose.
-PROSE_TOOLS = {"generate_schedule_blocks", "get_reflection_prompt", "fetch_webpage"}
+PROSE_TOOLS = {"generate_schedule_blocks", "get_reflection_prompt"}
 
 MODE_GUIDANCE = {
     "day_planning": (
@@ -174,10 +174,6 @@ def decide(*, mode: str | None, one_shot: bool, info: TurnInfo, draft: str) -> t
     return True, "long_draft"
 
 
-def _is_lookup(name: str) -> bool:
-    return name.startswith(("search_", "fetch_"))
-
-
 _TIME_RE = re.compile(
     r"(?P<prefix>\b(?:at|from|around|by|until|till)\s+|@\s*)?\b(?P<h>\d{1,2})(?:[:.](?P<m>\d{2}))?\s*(?P<ap>[ap]\.?m\b\.?)?",
     re.IGNORECASE,
@@ -188,9 +184,9 @@ _RELATIVE_RE = re.compile(
 )
 
 
-def _times_in(text: str, *, lenient: bool) -> set[tuple[int, int]]:
+def _times_in(text: str) -> set[tuple[int, int]]:
     """Clock times written in `text` as (hour24, minute). Bare numbers only
-    count when `lenient` (the user's own words) and follow at/from/around/..."""
+    count after at/from/around/..."""
     found: set[tuple[int, int]] = set()
     low = text.lower()
     if "noon" in low:
@@ -201,8 +197,7 @@ def _times_in(text: str, *, lenient: bool) -> set[tuple[int, int]]:
         hour, minute, ap = int(m["h"]), int(m["m"] or 0), (m["ap"] or "").lower()
         if hour > 24 or minute > 59:
             continue
-        has_colon = bool(m["m"])
-        if not (ap or (has_colon and (lenient or ":" in m.group(0))) or (lenient and m["prefix"])):
+        if not (ap or m["m"] or m["prefix"]):
             continue
         if ap:
             found.add((hour % 12 + (12 if ap.startswith("p") else 0), minute))
@@ -218,39 +213,27 @@ def _clock(hour: int, minute: int) -> str:
 
 
 def event_write_notes(info: TurnInfo) -> list[str]:
-    """Plain-language caveats about a new event's saved details: a start time
-    that neither the user nor a search result gave, and (after a search) a
-    missing venue/description. Empty when nothing is doubtful."""
-    adds = [a for n, a in info.tool_calls if n in _DETAIL_WRITE_TOOLS and n != "move_calendar_event"]
-    if not adds or _RELATIVE_RE.search(info.user_message or ""):
+    """Plain-language caveat when a new event was saved with a start time the
+    user never gave. Empty when nothing is doubtful."""
+    if _RELATIVE_RE.search(info.user_message or ""):
         return []
-    notes: list[str] = []
-    backing = _times_in(info.user_message or "", lenient=True)
-    for _name, content, is_err in info.results:
-        if _is_lookup(_name) and not is_err:
-            backing |= _times_in(content, lenient=False)
+    backing = _times_in(info.user_message or "")
     for name, args in info.tool_calls:
         m = re.search(r"[ T](\d{1,2}):(\d{2})", str(args.get("start") or "")) if name == "add_calendar_event" else None
         if m and (int(m[1]), int(m[2])) not in backing:
             tail = "" if args.get("end") else ", and the end is just the one-hour default"
-            notes.append(f"You didn't give a start time and I couldn't find one, so {_clock(int(m[1]), int(m[2]))} is a guess{tail}. Tell me the real time and I'll move it.")
-            break
-    new_events = [a for n, a in info.tool_calls if n == "add_calendar_event"]
-    if new_events and any(_is_lookup(n) for n in info.tool_names) and not any(
-        str(a.get("location") or "").strip() or str(a.get("description") or "").strip() for a in new_events
-    ):
-        notes.append("No venue or description was saved, so the event has only the title and time.")
-    return notes
+            return [f"You didn't give a start time, so {_clock(int(m[1]), int(m[2]))} is a guess{tail}. Tell me the real time and I'll move it."]
+    return []
 
 
 def template_reply(*, mode: str | None, info: TurnInfo) -> str | None:
     """Pure. The user-facing sentence(s) of this turn's successful calendar /
     reminder writes (plus caveats from `event_write_notes`), or None when the
-    turn isn't only such writes and lookups (or any result lacks a sentence)."""
+    turn isn't only such writes (or any result lacks a sentence)."""
     if mode in ALWAYS_WRITER_MODES:
         return None
     names = set(info.tool_names)
-    if not names & TEMPLATE_TOOLS or any(n not in TEMPLATE_TOOLS and not _is_lookup(n) for n in names):
+    if not names & TEMPLATE_TOOLS or names - TEMPLATE_TOOLS:
         return None
     sentences: list[str] = []
     for tool_name, content, is_err in info.results:
@@ -271,7 +254,7 @@ _CLAIM_RE = re.compile(
     r"changed|set)\b|done\b|all set\b)",
     re.IGNORECASE,
 )
-_READ_ONLY_PREFIXES = ("get_", "list_", "search_", "read_", "fetch_")
+_READ_ONLY_PREFIXES = ("get_", "list_")
 NO_CHANGE_REPLY = "I haven't changed anything yet. Tell me what you'd like and I'll do it."
 
 

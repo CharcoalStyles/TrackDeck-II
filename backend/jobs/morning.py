@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 from agent.settings import settings
 from jobs.common import WRITING_RULES, deliver, or_none, write

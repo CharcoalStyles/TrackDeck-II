@@ -24,7 +24,11 @@ for phone pushes.
 - Firmware: the old `track.DECK` repo's `main` branch, version `0.6.0-alert-sounds` (tag
   `firmware-0.6.0-final` in the old repo).
 
-Old data is not migrated: the new install starts empty.
+Phase 1 then cut web search and page fetching, thread keywords and most debug pages, and merged the
+eight small databases into `data/app.db`.
+
+Old data is not migrated: the new install starts empty. Run `./setup.sh` again after pulling, so
+`data/app.db` exists as a file before Docker mounts it.
 
 ## Running it
 

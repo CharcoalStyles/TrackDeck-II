@@ -4,9 +4,8 @@ agent/checkin_prompts.py
 Prompt library for jobs/checkin.py's mental-health micro-interventions
 (EMI — Ecological Momentary Intervention), categorized by cognitive load.
 
-Plain Python data, no LLM call, no vault note, no DB seeding — same
-philosophy as agent/keywords.py's ADJECTIVES/NOUNS: cheap and deterministic
-is the house style here, not something worth spending a generation on.
+Plain Python data, no LLM call, no vault note, no DB seeding: cheap and
+deterministic, not something worth spending a generation on.
 
 Categories, lightest to heaviest:
   low    - somatosensory/grounding (breathing, posture, senses)

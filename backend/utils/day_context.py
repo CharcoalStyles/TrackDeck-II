@@ -99,13 +99,26 @@ def open_captures(today: date) -> list[dict]:
     return daily_notes.open_captures(today.isoformat())
 
 
+def due_label(due: str | None, today: date) -> str:
+    """"" without a due day, else " (due today)", " (overdue, was due ...)"
+    or " (by Sun 27 Dec)"."""
+    if not due:
+        return ""
+    day = date.fromisoformat(due)
+    if day == today:
+        return " (due today)"
+    label = day.strftime("%a %d %b")
+    return f" (overdue, was due {label})" if day < today else f" (by {label})"
+
+
 def render_open_captures(today: date) -> str:
+    """Soonest due first, then the undated ones oldest first."""
     lines = []
-    for c in open_captures(today):
+    for c in sorted(open_captures(today), key=lambda c: c["due"] or "9999"):
         when = c["time"] if c["date"] == today.isoformat() else (
             f"{date.fromisoformat(c['date']).strftime('%a %d %b')} {c['time']}"
         )
-        lines.append(f"- {when} {c['text']}")
+        lines.append(f"- {when} {c['text']}{due_label(c['due'], today)}")
     return "\n".join(lines)
 
 

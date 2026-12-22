@@ -17,17 +17,11 @@ import sqlite3
 import time
 from typing import Optional
 
-DB_PATH = "data/task_library.db"
-
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+from utils import db
 
 
 def init_db() -> None:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS task_library (
@@ -40,13 +34,10 @@ def init_db() -> None:
             )
             """
         )
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(task_library)")}
-        if "order_hint" not in columns:
-            conn.execute("ALTER TABLE task_library ADD COLUMN order_hint TEXT")
 
 
 def list_all() -> list[dict]:
-    with _connect() as conn:
+    with db.connect() as conn:
         rows = conn.execute(
             "SELECT * FROM task_library ORDER BY group_name IS NULL, group_name, label"
         ).fetchall()
@@ -54,7 +45,7 @@ def list_all() -> list[dict]:
 
 
 def get(item_id: str) -> Optional[dict]:
-    with _connect() as conn:
+    with db.connect() as conn:
         row = conn.execute("SELECT * FROM task_library WHERE id = ?", (item_id,)).fetchone()
         return dict(row) if row else None
 
@@ -62,7 +53,7 @@ def get(item_id: str) -> Optional[dict]:
 def create(
     item_id: str, label: str, default_minutes: int, group_name: Optional[str], order_hint: Optional[str] = None
 ) -> None:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             "INSERT INTO task_library (id, label, default_minutes, group_name, created_at, order_hint) "
             "VALUES (?, ?, ?, ?, ?, ?)",
@@ -73,7 +64,7 @@ def create(
 def update(
     item_id: str, label: str, default_minutes: int, group_name: Optional[str], order_hint: Optional[str] = None
 ) -> Optional[dict]:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             "UPDATE task_library SET label = ?, default_minutes = ?, group_name = ?, order_hint = ? WHERE id = ?",
             (label, default_minutes, group_name, order_hint, item_id),
@@ -83,7 +74,7 @@ def update(
 
 
 def delete(item_id: str) -> None:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute("DELETE FROM task_library WHERE id = ?", (item_id,))
 
 
@@ -91,9 +82,9 @@ def hints_by_label() -> dict[str, str]:
     """Lower-cased label -> order hint ("before X" / "after X") for every
     library task that has one. An absent database means no hints; it is
     never created here."""
-    if not os.path.exists(DB_PATH):
+    if not os.path.exists(db.DB_PATH):
         return {}
-    with _connect() as conn:
+    with db.connect() as conn:
         try:
             rows = conn.execute(
                 "SELECT label, order_hint FROM task_library WHERE order_hint IS NOT NULL AND order_hint != ''"

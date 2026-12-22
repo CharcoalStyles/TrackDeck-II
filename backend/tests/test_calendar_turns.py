@@ -159,7 +159,6 @@ def test_template_not_used_for_errors_other_tools_or_writer_modes():
 
 
 def test_finalize_reply_logs_template_route_even_with_writer_off(monkeypatch, tmp_path):
-    monkeypatch.setattr(writer_log, "DB_PATH", str(tmp_path / "w.db"))
     writer_log.init_db()
     monkeypatch.setattr(settings, "lmstudio_writer_model", "")
     msgs = [HumanMessage(content="x"), AIMessage(content="", tool_calls=[{"name": "add_calendar_event", "args": {}, "id": "c0"}]),
@@ -229,7 +228,6 @@ def test_claim_without_a_tool_is_replaced_but_supported_claims_are_not():
 
 
 def test_finalize_replaces_unsupported_claim(monkeypatch, tmp_path):
-    monkeypatch.setattr(writer_log, "DB_PATH", str(tmp_path / "w.db"))
     writer_log.init_db()
     monkeypatch.setattr(settings, "lmstudio_writer_model", "")
     out = asyncio.run(writer.finalize_reply([HumanMessage(content="fix it")], draft="Fixed, set for 8:15pm tonight.",
@@ -238,33 +236,11 @@ def test_finalize_replaces_unsupported_claim(monkeypatch, tmp_path):
     assert writer_log.get_writer_log("t")[0]["reason"] == "unsupported_claim"
 
 
-from agent.date_guard import clean_search_queries
-
-
-def _search(query):
-    return [{"name": "search_web", "id": "s", "args": {"query": query}}]
-
-
-def test_search_query_loses_dates_the_user_never_wrote():
-    out = clean_search_queries(
-        "tickets to the Art Park event by Midnighters in Canberra on Saturday",
-        _search("Canberra Midnighters Art Park event Saturday 16 October 2026"),
-    )
-    assert out[0]["args"]["query"] == "Canberra Midnighters Art Park event"
-
-
-def test_search_query_keeps_dates_the_user_wrote_and_short_queries():
-    assert clean_search_queries("what's on 20 October in Canberra", _search("Canberra events 20 October")) is None
-    assert clean_search_queries("find it", _search("Tuesday")) is None
-    assert clean_search_queries("Canberra Art Fair", _search("Canberra Art Fair 2026")) is None
-
-
 def test_unbacked_detail_claim_is_replaced_with_what_was_saved():
     info = writer.TurnInfo(
         user_message="add the Art Park event and double check the details",
-        tool_calls=[("search_web", {"query": "x y"}), ("add_calendar_event", {"title": "Fair", "start": "s"})],
+        tool_calls=[("add_calendar_event", {"title": "Fair", "start": "s"})],
         results=[
-            ("search_web", '{"results": []}', False),
             ("add_calendar_event", "Event added successfully. UID: u. Added 'Fair' for today, Friday 16 October, 10:00 AM to 5:00 PM.", False),
         ],
     )
@@ -289,40 +265,37 @@ def test_detail_claim_allowed_when_a_location_was_saved_or_no_claim_made():
 ART_ADDED = "Event added successfully. UID: u. Added 'ARTPARK' for tomorrow, Saturday 17 October, 6:00 PM to 7:00 PM."
 
 
-def _art_info(args, user="Look up the Art Park event in Canberra and add it", search="ARTPARK, 5 Nangari St. Saturday 17th October 2026."):
+def _art_info(args, user="Add the Art Park event on Saturday"):
     return writer.TurnInfo(
         user_message=user,
-        tool_calls=[("search_web", {"query": "Art Park Canberra"}), ("add_calendar_event", args)],
-        results=[("search_web", '{"results": [{"content": "%s"}]}' % search, False), ("add_calendar_event", ART_ADDED, False)],
+        tool_calls=[("add_calendar_event", args)],
+        results=[("add_calendar_event", ART_ADDED, False)],
     )
 
 
-def test_event_added_after_search_with_guessed_time_and_no_venue_says_so():
-    info = _art_info({"title": "ARTPARK", "start": "2026-10-17 18:00:00"})
-    out = writer.template_reply(mode=None, info=info)
+def test_event_added_with_a_guessed_time_says_so():
+    out = writer.template_reply(mode=None, info=_art_info({"title": "ARTPARK", "start": "2026-10-17 18:00:00"}))
     assert out.startswith("Added 'ARTPARK' for tomorrow, Saturday 17 October, 6:00 PM")
     assert "6:00 PM is a guess" in out and "one-hour default" in out
-    assert "No venue or description was saved" in out
 
 
-def test_no_notes_when_time_and_location_are_backed():
-    args = {"title": "ARTPARK", "start": "2026-10-17 18:00:00", "end": "2026-10-17 22:00:00", "location": "5 Nangari St"}
-    assert writer.event_write_notes(_art_info(args, search="Doors 6pm until late.")) == []
-    assert writer.event_write_notes(_art_info(args, user="add ARTPARK on Saturday at 6")) == []
-    assert writer.event_write_notes(_art_info(args, user="add ARTPARK on Saturday from 18:00")) == []
-    rel = {"title": "x", "start": "2026-10-15 19:41:00"}
-    assert writer.event_write_notes(_art_info(rel, user="add a meeting in 2 hours")) == []
+@pytest.mark.parametrize("user", [
+    "add ARTPARK on Saturday at 6", "add ARTPARK on Saturday from 18:00", "ARTPARK Saturday 6pm",
+    "add a meeting in 2 hours",
+])
+def test_no_note_when_the_user_gave_the_time(user):
+    assert writer.event_write_notes(_art_info({"title": "ARTPARK", "start": "2026-10-17 18:00:00"}, user=user)) == []
 
 
-def test_date_numbers_in_search_text_do_not_back_a_start_time():
-    info = _art_info({"title": "ARTPARK", "start": "2026-10-17 17:00:00", "location": "x"}, search="Saturday 17 October 2026, 17 artists")
+def test_date_numbers_do_not_back_a_start_time():
+    info = _art_info({"title": "ARTPARK", "start": "2026-10-17 17:00:00"}, user="ARTPARK on Saturday 17 October 2026, 17 artists")
     assert "5:00 PM is a guess" in writer.event_write_notes(info)[0]
 
 
-def test_search_then_update_does_not_claim_missing_venue():
+def test_updates_get_no_guessed_time_note():
     info = writer.TurnInfo(
-        user_message="look up the details and update it",
-        tool_calls=[("search_web", {"query": "a b"}), ("update_calendar_event", {"uid": "u", "title": "T", "start": "2026-10-17 18:00:00"})],
-        results=[("search_web", "{}", False), ("update_calendar_event", "Event updated successfully. Updated 'T'.", False)],
+        user_message="rename it",
+        tool_calls=[("update_calendar_event", {"uid": "u", "title": "T", "start": "2026-10-17 18:00:00"})],
+        results=[("update_calendar_event", "Event updated successfully. Updated 'T'.", False)],
     )
     assert writer.event_write_notes(info) == []

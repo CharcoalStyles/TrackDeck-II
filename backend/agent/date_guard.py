@@ -72,36 +72,3 @@ def fix_relative_dates(user_message: str, calls: list[dict], now: datetime) -> l
             changed = True
         out.append(call)
     return out if changed else None
-
-
-SEARCH_QUERY_TOOLS = {"search_web", "search_news", "search_images", "search_videos"}
-_MONTH = (
-    r"(?:january|february|march|april|may|june|july|august|september|october|november|december"
-    r"|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)"
-)
-_QUERY_DATE_RE = re.compile(
-    rf"\b\d{{4}}-\d{{2}}-\d{{2}}\b"
-    rf"|\b(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?,?\s+)?"
-    rf"(?:\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\.?(?:,?\s+\d{{4}})?|{_MONTH}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?)\b"
-    rf"|\b(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)\b|\b(?:today|tonight|tomorrow)\b",
-    re.IGNORECASE,
-)
-
-
-def clean_search_queries(user_message: str, calls: list[dict]) -> list[dict] | None:
-    """Corrected copy of `calls` where search queries no longer carry a date or
-    weekday the user never wrote (the tool model invents or miscounts them, and
-    the engine then favours events on that date over the named one). None when
-    nothing changed."""
-    said = (user_message or "").lower()
-    out, changed = [], False
-    for call in calls:
-        query = (call.get("args") or {}).get("query")
-        if call.get("name") in SEARCH_QUERY_TOOLS and isinstance(query, str):
-            cleaned = _QUERY_DATE_RE.sub(lambda m: m.group(0) if m.group(0).lower() in said else "", query)
-            cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-")
-            if cleaned != query and len(cleaned.split()) >= 2:
-                call = {**call, "args": {**call["args"], "query": cleaned}}
-                changed = True
-        out.append(call)
-    return out if changed else None

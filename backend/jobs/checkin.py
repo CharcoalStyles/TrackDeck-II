@@ -166,7 +166,7 @@ async def _create_and_schedule(
 
 
 async def trigger_test_checkin() -> None:
-    """Debug-only on-demand check-in (see main.py's POST /debug/checkin).
+    """On-demand test check-in for the Admin page (routes/admin.py).
     Reuses _create_and_schedule exactly as a real check-in would — real
     DB row, real minted thread, real Gotify push — but deliberately
     bypasses the day's 3-5 target and waking-hours checks that
@@ -302,34 +302,3 @@ async def next_wake_at() -> int:
     if now_local >= wake_dt:
         wake_dt += timedelta(days=1)
     return int(wake_dt.astimezone(timezone.utc).timestamp())
-
-
-async def reflections_between(start_ts: int, end_ts: int) -> list[dict]:
-    """Structured record of every check-in resolved within
-    [start_ts, end_ts] (UTC epoch seconds) — answered, skipped, or
-    expired. Scheduling fields come from checkins.db; an answered
-    check-in's text is read back from the vault's Check-ins/ file for the
-    local day it was resolved on; skipped/expired ones have answer=None.
-    Used by main.py's GET /checkins/today."""
-    resolved = await asyncio.to_thread(checkins_store.list_resolved_between, start_ts, end_ts)
-    zone = settings.zoneinfo()
-    answers_by_day: dict[str, dict[str, str | None]] = {}
-    results = []
-    for checkin in resolved:
-        day = datetime.fromtimestamp(checkin["fired_at"] or checkin["resolved_at"], zone).strftime("%Y-%m-%d")
-        if day not in answers_by_day:
-            entries = await asyncio.to_thread(checkin_log.read_entries, day)
-            answers_by_day[day] = {e["id"]: e["answer"] for e in entries}
-        results.append(
-            {
-                "id": checkin["id"],
-                "category": checkin["category"],
-                "prompt_text": checkin["prompt_text"],
-                "status": checkin["status"],
-                "scheduled_at": checkin["scheduled_at"],
-                "fired_at": checkin["fired_at"],
-                "resolved_at": checkin["resolved_at"],
-                "answer": answers_by_day[day].get(checkin["id"]),
-            }
-        )
-    return results

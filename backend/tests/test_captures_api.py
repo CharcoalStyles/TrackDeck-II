@@ -29,10 +29,10 @@ def test_update_capture_edits_text_and_tick_in_place(env):
     a = daily_notes.append_capture(dt, "buy milk")
     b = daily_notes.append_capture(dt, "call mum")
     updated = daily_notes.update_capture("2026-10-22", a, text="  buy oat\nmilk ", done=True)
-    assert updated == {"id": a, "time": "09:05", "text": "buy oat milk", "done": True}
+    assert updated == {"id": a, "time": "09:05", "text": "buy oat milk", "done": True, "due": None}
     assert daily_notes.read_captures("2026-10-22") == [
-        {"id": a, "time": "09:05", "text": "buy oat milk", "done": True},
-        {"id": b, "time": "09:05", "text": "call mum", "done": False},
+        {"id": a, "time": "09:05", "text": "buy oat milk", "done": True, "due": None},
+        {"id": b, "time": "09:05", "text": "call mum", "done": False, "due": None},
     ]
     assert daily_notes.update_capture("2026-10-22", a, done=False)["text"] == "buy oat milk"
     assert daily_notes.update_capture("2026-10-22", "nope", done=True) is None
@@ -152,7 +152,7 @@ def test_delete_capture_removes_line_and_logs_delete_edit(env):
     assert [c["id"] for c in daily_notes.read_captures(today)] == [keep["id"]]
     edit = events("edit")[0]
     assert edit["artifact_type"] == "capture" and edit["action"] == "delete"
-    assert edit["before"] == {"text": "old idea", "done": False} and edit["after"] is None
+    assert edit["before"] == {"text": "old idea", "done": False, "due": None} and edit["after"] is None
     assert edit["source"] == "dashboard"
     with pytest.raises(HTTPException) as e:
         run(captures.delete_capture(today, created["id"], None))
@@ -186,3 +186,40 @@ def test_list_keeps_old_unticked_days_beyond_the_window(env):
     dates = [d["date"] for d in listing["days"]]
     assert f"{old:%Y-%m-%d}" in dates and f"{old - timedelta(days=1):%Y-%m-%d}" not in dates
     assert listing["unticked"] == 1
+
+
+def test_due_day_is_read_from_the_text_or_given_and_can_be_changed(env):
+    from routes import captures
+
+    today = datetime.now(settings.zoneinfo()).date()
+    run(captures.add_capture(captures.CaptureCreate(text="rego by today"), None))
+    made = run(captures.add_capture(captures.CaptureCreate(text="nappies", due="2099-01-02"), None))
+    assert [c["due"] for c in daily_notes.read_captures(f"{today}")] == [f"{today}", "2099-01-02"]
+    assert "nappies 📅 2099-01-02 ^" in daily_notes.daily_notes_file(f"{today}").read_text()
+
+    edit = lambda **kw: run(captures.edit_capture(f"{today}", made["id"], captures.CaptureEdit(**kw), None))
+    assert edit(done=True)["due"] == "2099-01-02"  # untouched by other edits
+    assert edit(due="2099-01-03")["due"] == "2099-01-03"
+    assert edit(due="")["due"] is None
+    for bad in ("soon", "2099-02-31"):
+        with pytest.raises(HTTPException) as e:
+            edit(due=bad)
+        assert e.value.status_code == 422
+
+
+def test_due_captures_are_nudged_on_the_day_and_ticked_ones_are_not(env, monkeypatch):
+    from jobs import captures_due
+
+    pushes = []
+    monkeypatch.setattr(captures_due, "send_gotify", lambda *a, **k: pushes.append(a))
+    now = datetime.now(settings.zoneinfo())
+    today = f"{now:%Y-%m-%d}"
+    run(captures_due.nudge_due_captures())
+    assert pushes == []
+    daily_notes.append_capture(now - timedelta(days=5), "nappies", today)
+    daily_notes.append_capture(now, "later", f"{now + timedelta(days=1):%Y-%m-%d}")
+    done = daily_notes.append_capture(now, "already done", today)
+    daily_notes.update_capture(today, done, done=True)
+    run(captures_due.nudge_due_captures())
+    assert len(pushes) == 1 and "nappies" in pushes[0][1]
+    assert "later" not in pushes[0][1] and "already done" not in pushes[0][1]
