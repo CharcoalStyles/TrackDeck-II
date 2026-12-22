@@ -163,24 +163,6 @@ void unmount_sdcard(void);
  */
 void deinit_codec(void);
 
-/**
- * @brief  Initialized for LCD
- *
- * @return
- *       - 0       On success
- *       - Others  Fail to init LCD
- */
-int board_lcd_init(void);
-
-/**
- * @brief  Get LCD handle
- *
- * @return
- *       - NULL    Fail to get LCD handle
- *       - Others  LCD handle
- */
-void *board_get_lcd_handle(void);
-
 #ifdef __cplusplus
 }
 #endif

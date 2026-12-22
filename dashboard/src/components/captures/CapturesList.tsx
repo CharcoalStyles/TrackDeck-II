@@ -9,6 +9,7 @@ interface CaptureItem {
   time: string
   text: string
   done: boolean
+  due?: string | null
   source?: string | null
   via?: string | null
 }
@@ -19,6 +20,15 @@ const smallBtn = 'rounded border border-border bg-card-alt px-2 py-1 text-xs hov
 function dayLabel(date: string) {
   const d = new Date(`${date}T12:00:00`)
   return d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })
+}
+
+// Local date, not toISOString(), which is the UTC date.
+const today = () => new Date().toLocaleDateString('en-CA')
+
+function dueLabel(due: string) {
+  if (due === today()) return 'due today'
+  const day = new Date(`${due}T12:00:00`).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })
+  return due < today() ? `overdue, was ${day}` : `by ${day}`
 }
 
 // "2026-10-23T15:00" from <input type="datetime-local"> → the "YYYY-MM-DD HH:MM" the backend parses.
@@ -32,6 +42,7 @@ function errorText(error: unknown): string {
 function CaptureRow({ date, item, onChanged }: { date: string; item: CaptureItem; onChanged: () => void }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(item.text)
+  const [due, setDue] = useState(item.due ?? '')
   const [converting, setConverting] = useState(false)
   const [kind, setKind] = useState<Kind>('reminder')
   const [when, setWhen] = useState('')
@@ -40,7 +51,7 @@ function CaptureRow({ date, item, onChanged }: { date: string; item: CaptureItem
   const path = { date_str: date, capture_id: item.id }
 
   const patch = useMutation({
-    mutationFn: async (body: { text?: string; done?: boolean }) => {
+    mutationFn: async (body: { text?: string; done?: boolean; due?: string }) => {
       const { error } = await api.PATCH('/captures/{date_str}/{capture_id}', { params: { path }, body })
       if (error) throw new Error(errorText(error))
     },
@@ -79,13 +90,16 @@ function CaptureRow({ date, item, onChanged }: { date: string; item: CaptureItem
 
   function saveEdit(e: FormEvent) {
     e.preventDefault()
-    if (draft.trim() && draft.trim() !== item.text) patch.mutate({ text: draft })
+    const body: { text?: string; due?: string } = {}
+    if (draft.trim() && draft.trim() !== item.text) body.text = draft
+    if (due !== (item.due ?? '')) body.due = due
+    if (Object.keys(body).length > 0) patch.mutate(body)
     else setEditing(false)
   }
 
   return (
     <li className="flex flex-col gap-1 border-b border-border py-2 last:border-b-0">
-      <div className="flex items-start gap-2">
+      <div className="flex flex-wrap items-start gap-2 sm:flex-nowrap">
         <input
           type="checkbox"
           id={`cap-${item.id}`}
@@ -112,19 +126,34 @@ function CaptureRow({ date, item, onChanged }: { date: string; item: CaptureItem
               autoFocus
               className={`${inputClass} grow`}
             />
+            <label className="flex items-center gap-1 text-xs text-text-muted">
+              Due
+              <input
+                id={`cap-due-${item.id}`}
+                type="date"
+                value={due}
+                onChange={(e) => setDue(e.target.value)}
+                className={inputClass}
+              />
+            </label>
             <button type="submit" className={smallBtn}>Save</button>
-            <button type="button" onClick={() => { setEditing(false); setDraft(item.text) }} className={smallBtn}>
+            <button type="button" onClick={() => { setEditing(false); setDraft(item.text); setDue(item.due ?? '') }} className={smallBtn}>
               Cancel
             </button>
           </form>
         ) : (
-          <span className={`grow break-words text-sm ${item.done ? 'text-text-faint line-through' : ''}`}>
+          <span className={`min-w-0 flex-1 basis-1/2 break-words text-sm ${item.done ? 'text-text-faint line-through' : ''}`}>
             {item.text}
+            {item.due && !item.done && (
+              <span className={`ml-2 whitespace-nowrap text-xs ${item.due <= today() ? 'text-danger' : 'text-accent'}`}>
+                {dueLabel(item.due)}
+              </span>
+            )}
           </span>
         )}
         {!editing && (
-          <span className="flex shrink-0 gap-1">
-            <button type="button" onClick={() => setEditing(true)} className={smallBtn}>Edit</button>
+          <span className="flex w-full shrink-0 justify-end gap-1 sm:w-auto">
+            <button type="button" onClick={() => { setDraft(item.text); setDue(item.due ?? ''); setEditing(true) }} className={smallBtn}>Edit</button>
             <button
               type="button"
               disabled={remove.isPending}
@@ -188,7 +217,7 @@ function CaptureRow({ date, item, onChanged }: { date: string; item: CaptureItem
   )
 }
 
-export default function CapturesList({ days, showAdd = true }: { days: number; showAdd?: boolean }) {
+export default function CapturesList({ days }: { days: number }) {
   const queryClient = useQueryClient()
   const [text, setText] = useState('')
 
@@ -221,24 +250,22 @@ export default function CapturesList({ days, showAdd = true }: { days: number; s
   const data = query.data
   return (
     <div className="flex flex-col gap-3">
-      {showAdd && (
-        <form onSubmit={submit} className="flex gap-2">
-          <input
-            id="capture-new"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="Jot something down…"
-            className={`${inputClass} grow py-2`}
-          />
-          <button
-            type="submit"
-            disabled={add.isPending || !text.trim()}
-            className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
-          >
-            Add
-          </button>
-        </form>
-      )}
+      <form onSubmit={submit} className="flex gap-2">
+        <input
+          id="capture-new"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Jot something down…"
+          className={`${inputClass} grow py-2`}
+        />
+        <button
+          type="submit"
+          disabled={add.isPending || !text.trim()}
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+        >
+          Add
+        </button>
+      </form>
       {add.isError && <p className="text-sm text-red-400">Could not save that capture.</p>}
       {query.isPending && <p className="text-sm text-text-muted">Loading…</p>}
       {query.isError && <p className="text-sm text-red-400">Could not load captures.</p>}

@@ -12,3 +12,15 @@ import freezegun
 # which trips transformers' lazy submodule imports (a NameError from an
 # optional vision dependency) once anything has imported it.
 freezegun.configure(extend_ignore_list=["transformers"])
+
+import pytest
+
+from utils import db
+
+
+@pytest.fixture(autouse=True)
+def app_db(monkeypatch, tmp_path):
+    """Every test gets its own empty app.db, so none can touch a real one."""
+    path = tmp_path / "app.db"
+    monkeypatch.setattr(db, "DB_PATH", str(path))
+    return path

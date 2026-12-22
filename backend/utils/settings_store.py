@@ -19,19 +19,11 @@ each field back to its real type on load.
 """
 from __future__ import annotations
 
-import sqlite3
-
-DB_PATH = "data/settings.db"
-
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+from utils import db
 
 
 def init_db() -> None:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS settings (
@@ -43,7 +35,7 @@ def init_db() -> None:
 
 
 def load_all() -> dict[str, str]:
-    with _connect() as conn:
+    with db.connect() as conn:
         rows = conn.execute("SELECT key, value FROM settings").fetchall()
         return {row["key"]: row["value"] for row in rows}
 
@@ -52,7 +44,7 @@ def set_many(values: dict[str, str]) -> None:
     """Upsert every key/value pair in one connection — a multi-field
     /settings save (e.g. the Location & Time card's default_location +
     timezone) is one write, not one per field."""
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.executemany(
             "INSERT INTO settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

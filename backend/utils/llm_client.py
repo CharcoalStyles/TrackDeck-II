@@ -16,14 +16,9 @@ from agent.settings import settings
 
 
 def stringify_content(content):
-    """LangChain message content is typed as str | list[dict] — the list
-    form is a sequence of multimodal content blocks (e.g.
-    {"type": "text", "text": "..."}), which is what MCP-sourced tools
-    (search_web and its searxng-mcp-server siblings) hand back as
-    ToolMessage.content — langchain_core/langgraph both pass either shape through
-    unconverted rather than stringifying it. Flatten text blocks back into
-    plain text; anything else falls back to a JSON dump so at least the
-    raw shape is visible."""
+    """LangChain message content is str | list[dict] (multimodal content
+    blocks). Flatten text blocks into plain text; anything else falls back to
+    a JSON dump so at least the raw shape is visible."""
     if content is None or isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -57,12 +52,3 @@ def get_writer_llm(temperature: float) -> BaseChatModel:
             temperature=temperature,
         )
     return get_chat_llm(temperature)
-
-
-def describe_chat_llm() -> dict:
-    """Model and base_url get_chat_llm() builds right now, for the dashboard's
-    Testing page. No credentials included."""
-    return {
-        "model": settings.lmstudio_chat_model or None,
-        "base_url": os.environ.get("LMSTUDIO_OPENAI_URL"),
-    }

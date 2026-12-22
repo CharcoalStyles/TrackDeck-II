@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import Card from '../components/Card'
+import ReflectionCards from '../components/planning/ReflectionCards'
 import SaveStatus, { type SaveState } from '../components/SaveStatus'
 
 // Local date, not toISOString(): that is the UTC date, which is yesterday in the
@@ -29,6 +30,7 @@ type TaskLibraryItem = {
 type TaskLibraryInput = { label: string; default_minutes: number; group_name: string | null; order_hint: string | null }
 
 export default function DayPlanningPage() {
+  const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const date = searchParams.get('date') || TODAY
   const [tasks, setTasks] = useState<TaskRow[]>([{ task: '', minutes: '', after: '' }])
@@ -80,6 +82,7 @@ export default function DayPlanningPage() {
       setReply(data?.reply ?? null)
       setTasks([{ task: '', minutes: '', after: '' }])
       setFixedBlocks([])
+      queryClient.invalidateQueries({ queryKey: ['reflection'] })
     },
     onError: () => setStatus('error'),
   })
@@ -91,177 +94,176 @@ export default function DayPlanningPage() {
   const hasTasks = tasks.some((t) => t.task.trim())
 
   return (
-    <div className="flex flex-col gap-4 w-full max-w-xl">
-      <TaskLibraryCard items={taskLibraryQuery.data ?? []} onAdd={addLibraryItem} />
+    <div className="grid w-full grid-cols-1 content-start items-start gap-4 lg:grid-cols-2">
+      <div className="flex flex-col gap-4">
+        <TaskLibraryCard items={taskLibraryQuery.data ?? []} onAdd={addLibraryItem} />
 
-      <Card>
-        <h2 className="mb-1 text-lg font-semibold">Plan my day</h2>
-        <p className="mb-3 text-sm text-text-muted">
-          List today's tasks with a time estimate, then build a schedule around your calendar.
-        </p>
-        <p className="mb-4 text-xs text-text-muted">
-          Add tasks (with a rough time estimate each) and hit the button — they're saved to the
-          day's planning note and a schedule is built around your calendar straight away. Leave the
-          task list empty to schedule whatever's already saved in that day's note.
-        </p>
-
-        <div className="mb-3 flex flex-col gap-1">
-          <label className="text-sm text-text-muted">Date</label>
-          <input
-            type="date"
-            value={date}
-            onChange={(e) => setSearchParams({ date: e.target.value })}
-            className={inputClass}
-          />
-        </div>
-
-        <div className="mb-3 flex gap-2">
-          <div className="flex flex-1 flex-col gap-1">
-            <label className="text-sm text-text-muted">From (optional)</label>
-            <input
-              type="time"
-              value={startTime}
-              onChange={(e) => setStartTime(e.target.value)}
-              className={inputClass}
-            />
-          </div>
-          <div className="flex flex-1 flex-col gap-1">
-            <label className="text-sm text-text-muted">Until (optional)</label>
-            <input
-              type="time"
-              value={endTime}
-              onChange={(e) => setEndTime(e.target.value)}
-              className={inputClass}
-            />
-          </div>
-        </div>
-        <p className="mb-3 -mt-2 text-xs text-text-muted">
-          Blank start means wake time, blank end means bedtime. Long tasks are split into 15–25 minute
-          sprints with shuffled order and 5–15 minute breaks.
-        </p>
-
-        <div className="mb-3 flex flex-col gap-1">
-          <label className="text-sm text-text-muted">Tasks</label>
-          {tasks.map((t, i) => (
-            <div key={i} className="flex gap-2">
-              <input
-                type="text"
-                value={t.task}
-                onChange={(e) => updateTask(i, 'task', e.target.value)}
-                placeholder="e.g. Kitchen dishes"
-                className={inputClass}
-              />
-              <input
-                type="number"
-                min={1}
-                value={t.minutes}
-                onChange={(e) => updateTask(i, 'minutes', e.target.value)}
-                placeholder="Mins"
-                className={`${inputClass} w-24`}
-              />
-              <input
-                type="text"
-                value={t.after}
-                onChange={(e) => updateTask(i, 'after', e.target.value)}
-                placeholder="After task… (optional)"
-                className={`${inputClass} w-48`}
-              />
-              <button
-                type="button"
-                onClick={() => setTasks((prev) => prev.filter((_, idx) => idx !== i))}
-                className={secondaryBtnClass}
-              >
-                Remove
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            onClick={() => setTasks((prev) => [...prev, { task: '', minutes: '', after: '' }])}
-            className={`${secondaryBtnClass} self-start`}
-          >
-            + Add task
-          </button>
-        </div>
-
-        <div className="mb-3 flex flex-col gap-1">
-          <label className="text-sm text-text-muted">Fixed blocks (time already spoken for)</label>
-          <p className="-mt-1 mb-1 text-xs text-text-muted">
-            e.g. "Work, 09:00 to 17:00" — counted as occupied like a calendar event, and added to
-            the calendar itself if it isn't already there.
-          </p>
-          {fixedBlocks.map((b, i) => (
-            <div key={i} className="flex gap-2">
-              <input
-                type="text"
-                value={b.name}
-                onChange={(e) => updateFixedBlock(i, 'name', e.target.value)}
-                placeholder="e.g. Work"
-                className={inputClass}
-              />
-              <input
-                type="time"
-                value={b.startTime}
-                onChange={(e) => updateFixedBlock(i, 'startTime', e.target.value)}
-                className={`${inputClass} w-32`}
-              />
-              <input
-                type="time"
-                value={b.endTime}
-                onChange={(e) => updateFixedBlock(i, 'endTime', e.target.value)}
-                className={`${inputClass} w-32`}
-              />
-              <button
-                type="button"
-                onClick={() => setFixedBlocks((prev) => prev.filter((_, idx) => idx !== i))}
-                className={secondaryBtnClass}
-              >
-                Remove
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            onClick={() => setFixedBlocks((prev) => [...prev, { name: '', startTime: '', endTime: '' }])}
-            className={`${secondaryBtnClass} self-start`}
-          >
-            + Add fixed block
-          </button>
-        </div>
-
-        <div className="mb-3 flex flex-col gap-1">
-          <label className="text-sm text-text-muted">Anything else to consider?</label>
-          <textarea
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="e.g. Put shopping after my lunch break"
-            className={textareaClass}
-          />
-        </div>
-
-        <button
-          type="button"
-          disabled={runMutation.isPending}
-          onClick={() => runMutation.mutate()}
-          className={`${primaryBtnClass} disabled:opacity-50`}
-        >
-          {runMutation.isPending ? 'Building...' : hasTasks ? 'Build my schedule' : 'Build from saved tasks'}
-        </button>
-        <SaveStatus state={status} />
-      </Card>
-
-      {reply && (
         <Card>
-          <h2 className="mb-2 text-sm font-semibold text-text-muted">Schedule</h2>
-          <pre className="mb-3 whitespace-pre-wrap rounded border border-border bg-card-alt p-3 text-sm">
-            {reply}
-          </pre>
-          <Link to={`/reflection?date=${date}`} className="text-sm text-accent hover:underline">
-            View planning note &amp; log reflection →
-          </Link>
-        </Card>
-      )}
+          <h2 className="mb-1 text-lg font-semibold">Plan my day</h2>
+          <p className="mb-3 text-sm text-text-muted">
+            List today's tasks with a time estimate, then build a schedule around your calendar.
+          </p>
+          <p className="mb-4 text-xs text-text-muted">
+            Add tasks (with a rough time estimate each) and hit the button — they're saved to the
+            day's planning note and a schedule is built around your calendar straight away. Leave the
+            task list empty to schedule whatever's already saved in that day's note.
+          </p>
 
+          <div className="mb-3 flex flex-col gap-1">
+            <label className="text-sm text-text-muted">Date</label>
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => setSearchParams({ date: e.target.value })}
+              className={inputClass}
+            />
+          </div>
+
+          <div className="mb-3 flex gap-2">
+            <div className="flex flex-1 flex-col gap-1">
+              <label className="text-sm text-text-muted">From (optional)</label>
+              <input
+                type="time"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div className="flex flex-1 flex-col gap-1">
+              <label className="text-sm text-text-muted">Until (optional)</label>
+              <input
+                type="time"
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+          </div>
+          <p className="mb-3 -mt-2 text-xs text-text-muted">
+            Blank start means wake time, blank end means bedtime. Long tasks are split into 15–25 minute
+            sprints with shuffled order and 5–15 minute breaks.
+          </p>
+
+          <div className="mb-3 flex flex-col gap-1">
+            <label className="text-sm text-text-muted">Tasks</label>
+            {tasks.map((t, i) => (
+              <div key={i} className="flex gap-2">
+                <input
+                  type="text"
+                  value={t.task}
+                  onChange={(e) => updateTask(i, 'task', e.target.value)}
+                  placeholder="e.g. Kitchen dishes"
+                  className={inputClass}
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={t.minutes}
+                  onChange={(e) => updateTask(i, 'minutes', e.target.value)}
+                  placeholder="Mins"
+                  className={`${inputClass} w-24`}
+                />
+                <input
+                  type="text"
+                  value={t.after}
+                  onChange={(e) => updateTask(i, 'after', e.target.value)}
+                  placeholder="After task… (optional)"
+                  className={`${inputClass} w-48`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setTasks((prev) => prev.filter((_, idx) => idx !== i))}
+                  className={secondaryBtnClass}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => setTasks((prev) => [...prev, { task: '', minutes: '', after: '' }])}
+              className={`${secondaryBtnClass} self-start`}
+            >
+              + Add task
+            </button>
+          </div>
+
+          <div className="mb-3 flex flex-col gap-1">
+            <label className="text-sm text-text-muted">Fixed blocks (time already spoken for)</label>
+            <p className="-mt-1 mb-1 text-xs text-text-muted">
+              e.g. "Work, 09:00 to 17:00" — counted as occupied like a calendar event, and added to
+              the calendar itself if it isn't already there.
+            </p>
+            {fixedBlocks.map((b, i) => (
+              <div key={i} className="flex gap-2">
+                <input
+                  type="text"
+                  value={b.name}
+                  onChange={(e) => updateFixedBlock(i, 'name', e.target.value)}
+                  placeholder="e.g. Work"
+                  className={inputClass}
+                />
+                <input
+                  type="time"
+                  value={b.startTime}
+                  onChange={(e) => updateFixedBlock(i, 'startTime', e.target.value)}
+                  className={`${inputClass} w-32`}
+                />
+                <input
+                  type="time"
+                  value={b.endTime}
+                  onChange={(e) => updateFixedBlock(i, 'endTime', e.target.value)}
+                  className={`${inputClass} w-32`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setFixedBlocks((prev) => prev.filter((_, idx) => idx !== i))}
+                  className={secondaryBtnClass}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => setFixedBlocks((prev) => [...prev, { name: '', startTime: '', endTime: '' }])}
+              className={`${secondaryBtnClass} self-start`}
+            >
+              + Add fixed block
+            </button>
+          </div>
+
+          <div className="mb-3 flex flex-col gap-1">
+            <label className="text-sm text-text-muted">Anything else to consider?</label>
+            <textarea
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="e.g. Put shopping after my lunch break"
+              className={textareaClass}
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={runMutation.isPending}
+            onClick={() => runMutation.mutate()}
+            className={`${primaryBtnClass} disabled:opacity-50`}
+          >
+            {runMutation.isPending ? 'Building...' : hasTasks ? 'Build my schedule' : 'Build from saved tasks'}
+          </button>
+          <SaveStatus state={status} />
+        </Card>
+
+        {reply && (
+          <Card>
+            <h2 className="mb-2 text-sm font-semibold text-text-muted">Schedule</h2>
+            <pre className="whitespace-pre-wrap rounded border border-border bg-card-alt p-3 text-sm">
+              {reply}
+            </pre>
+          </Card>
+        )}
+      </div>
+      <ReflectionCards date={date} onSelectDate={(d) => setSearchParams({ date: d })} />
     </div>
   )
 }

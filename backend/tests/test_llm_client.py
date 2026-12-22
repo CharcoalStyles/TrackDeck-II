@@ -7,10 +7,6 @@ def test_defaults_to_chatopenai(monkeypatch):
     llm = llm_client.get_chat_llm(0.5)
     assert type(llm).__name__ == "ChatOpenAI"
     assert llm.model_name == "m"
-    assert llm_client.describe_chat_llm() == {
-        "model": "m",
-        "base_url": "http://x",
-    }
 
 
 def test_stringify_content_passes_through_plain_string_and_none():

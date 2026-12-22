@@ -16,13 +16,13 @@ from langchain_core.messages import SystemMessage, trim_messages
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langgraph.graph import StateGraph, MessagesState, START, END
+from langgraph.graph import StateGraph, MessagesState, START
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage
 
 from agent import writer
-from agent.date_guard import clean_search_queries, fix_relative_dates
+from agent.date_guard import fix_relative_dates
 from agent.settings import settings
 from agent.tools.all_tools import get_tools
 from utils import event_log
@@ -32,7 +32,7 @@ from utils.lmstudio_client import get_history_budget_tokens
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """You are a personal assistant agent with access to tools including search_web.
+SYSTEM_PROMPT = """You are a personal assistant agent with access to tools.
 
 ## Date and Time Grounding
 The current date and time is given below (see "CURRENT DATE AND TIME"), refreshed every turn —
@@ -44,25 +44,10 @@ If the user gives a bare 12-hour time with no AM/PM (e.g. "9 o'clock", "at 9"), 
 unless context implies otherwise ("9 o'clock tonight" → PM; "lunch at 12" → PM). State the
 assumption in your reply so it can be corrected if wrong.
 
-## MANDATORY: Verifying Real-World and Time-Sensitive Facts
-You do NOT have live knowledge of real-world businesses, addresses, current events, prices, or
-other real-world specifics — call search_web rather than inventing or inferring one from
-memory, even if the request seems minor or expects you to "just know" (e.g. "add [a
-business]'s details", "find a good [X] near [Y]", "what's the address of..."). If a search
-returns nothing usable, say you couldn't verify it rather than fabricating one. Before saving
-anything from a search, check that the name the user gave actually appears in the result's title
-or snippet; if no result matches, say so and ask instead of saving the closest-looking one. Never
-add a date or weekday to a search query unless the user said it. When adding a found event to the
-calendar, pass the venue or address from the result as location. If the snippets don't give the
-start time, call fetch_webpage on the event page for it before adding; never make up a start time.
-
-search_web results are short pointer snippets, not the actual data — if they don't contain
-enough to fully answer (a full list, specific dates/figures, step-by-step detail), call
-fetch_webpage on the most relevant result's URL and read the actual content rather than just
-relaying links. Only fall back to listing links if fetch_webpage still doesn't turn up the
-detail. A "[...truncated]" marker at the end of its output is expected on long pages, not an
-error — work with what came through, or fetch a more specific page if the truncated part was
-what you needed.
+## MANDATORY: Real-World Facts
+You have no web access and no live knowledge of businesses, addresses, opening hours, prices or
+current events. Never invent or infer one: if asked, say you can't look it up. When saving an
+event, save the details the user gave and leave out the ones they didn't.
 
 ## MANDATORY: Multi-Part Requests
 Identify every individual item a request implies — each stop on a trip, each event, each
@@ -75,7 +60,9 @@ skipped item.
 ## Quick Notes
 When the user wants something remembered or written down — a thought, an idea, "note that...",
 "remember to..." — and it is not a calendar event, a timed reminder or a timer, call jot_note.
-It takes no arguments: the app saves their exact words. Don't rephrase or summarise them.
+That includes something to do by a day with no clock time ("pick up nappies before the end of
+the week"). It takes no arguments: the app saves their exact words and works out the due day.
+Don't rephrase or summarise them.
 
 ## MANDATORY: Tool Errors
 If a tool call's result indicates an error, you MUST NOT report the action as successful.
@@ -157,36 +144,6 @@ MODE_TOOL_NAMES = {
     "day_planning": ["add_planning_task", "generate_schedule_blocks", "get_todays_events", "get_calendar_events"],
 }
 
-
-# A lookup and a write in one batch run together, so the write can't use what
-# the lookup found. The 1.2B tool model does this; the write waits a step.
-LOOKUP_TOOLS = {"search_web", "search_news", "search_images", "search_videos", "fetch_url", "fetch_webpage"}
-WRITE_AFTER_LOOKUP_TOOLS = writer.TEMPLATE_TOOLS | {"add_planning_task"}
-
-
-def defer_writes_after_lookup(tool_calls: list[dict]) -> tuple[list[dict], list[dict]]:
-    """(calls to run now, calls held back). Writes are held back only when the
-    same batch also looks something up."""
-    if not any(c.get("name") in LOOKUP_TOOLS for c in tool_calls):
-        return list(tool_calls), []
-    run = [c for c in tool_calls if c.get("name") not in WRITE_AFTER_LOOKUP_TOOLS]
-    held = [c for c in tool_calls if c.get("name") in WRITE_AFTER_LOOKUP_TOOLS]
-    return run, held
-
-
-def _held_back_message(call: dict) -> ToolMessage:
-    name = call.get("name")
-    return ToolMessage(
-        content=(
-            f"Failed to run {name} yet: it was requested in the same step as a lookup, so it could not "
-            f"use the lookup's results and was not run. Read the results above, then call {name} again "
-            "with the details you found (or tell the user nothing useful was found)."
-        ),
-        tool_call_id=call["id"],
-        name=name,
-    )
-
-
 _prompt_version = ""
 
 
@@ -225,19 +182,9 @@ def get_prompt_version() -> str:
     return _prompt_version
 
 
-def build_graph(checkpointer, mcp_tools: list | None = None):
+def build_graph(checkpointer):
     global _prompt_version
     tools = get_tools()
-    if mcp_tools:
-        local_names = {t.name for t in tools}
-        for mcp_tool in mcp_tools:
-            if mcp_tool.name in local_names:
-                logger.warning(
-                    "MCP tool '%s' has the same name as a local tool — the MCP "
-                    "version will take precedence in the bound tool list.",
-                    mcp_tool.name,
-                )
-        tools = tools + mcp_tools
 
     # Temperature 0.2, not the 0.7 other get_chat_llm() call sites use: this is
     # the only instance with bind_tools(), so the same call also picks the tool
@@ -279,12 +226,6 @@ def build_graph(checkpointer, mcp_tools: list | None = None):
     llm_semaphore = asyncio.Semaphore(1)
 
     async def call_llm(state: MessagesState, config: RunnableConfig):
-        last_user_msg = next(
-            (m.content for m in reversed(state["messages"])
-             if hasattr(m, "type") and m.type == "human"),
-            ""
-        )
-
         thread_id = (config or {}).get("configurable", {}).get("thread_id")
         one_shot = (config or {}).get("configurable", {}).get("one_shot", False)
         mode = (config or {}).get("configurable", {}).get("mode")
@@ -371,8 +312,6 @@ def build_graph(checkpointer, mcp_tools: list | None = None):
     tool_node = ToolNode(tools)
 
     async def run_tools(state: MessagesState, config: RunnableConfig):
-        cfg = (config or {}).get("configurable", {})
-        thread_id = cfg.get("thread_id")
         messages = list(state["messages"])
         # A "tonight"/"tomorrow" request whose call carries some other date
         # (copied from recalled context) is corrected for this execution.
@@ -383,21 +322,7 @@ def build_graph(checkpointer, mcp_tools: list | None = None):
         if fixed:
             logger.info("Corrected tool-call date(s) to match %r", user_text)
             messages[-1] = messages[-1].model_copy(update={"tool_calls": fixed})
-        cleaned = clean_search_queries(user_text, list(messages[-1].tool_calls or []))
-        if cleaned:
-            logger.info("Removed dates the user didn't give from search query: %s",
-                        [c["args"].get("query") for c in cleaned if c["name"] in LOOKUP_TOOLS])
-            messages[-1] = messages[-1].model_copy(update={"tool_calls": cleaned})
-        run_now, held = defer_writes_after_lookup(list(messages[-1].tool_calls or []))
-        if not held:
-            return await tool_node.ainvoke({"messages": messages}, config)
-        logger.info("Holding back %s until the lookup in the same step has returned", [c["name"] for c in held])
-        messages[-1] = messages[-1].model_copy(update={"tool_calls": run_now})
-        result = await tool_node.ainvoke({"messages": messages}, config)
-        by_id = {m.tool_call_id: m for m in result["messages"]}
-        by_id.update({c["id"]: _held_back_message(c) for c in held})
-        order = [c["id"] for c in state["messages"][-1].tool_calls]
-        return {"messages": [by_id[i] for i in order if i in by_id]}
+        return await tool_node.ainvoke({"messages": messages}, config)
 
     graph = StateGraph(MessagesState)
     graph.add_node("llm", call_llm)

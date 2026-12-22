@@ -65,7 +65,7 @@ peripheral details.
 ```
 main/adhi-firmware.cpp     app_main, wifi, sync, eink render, deep sleep
 main/secrets.h(.example)   BACKEND_BASE_URL, API_TOKEN, WIFI_NETWORKS (gitignored)
-components/port_bsp/       board support: display, codec, i2c, sdcard, power, adc, shtc3
+components/port_bsp/       board support: display, codec, i2c, sdcard, power, adc, shtc3 (put to sleep, unused)
 components/sync_proto/     sync snapshot parsing, backoff, TZ apply (+ host unit tests)
 components/codec_board/    ES8311 codec board abstraction (espressif/esp_codec_dev)
 components/my_button/      button wrapper around espressif/button

@@ -13,7 +13,7 @@
 #      .env.example, with real random values for the three secrets the app
 #      refuses to start without (API_TOKEN, DASHBOARD_PASSWORD,
 #      SESSION_SECRET_KEY)
-#   2. Creates the memory.db/reminders.db/... paths as the right
+#   2. Creates the app.db and memory.db paths as the right
 #      file TYPE (file vs directory) — docker-compose bind-mounts each of
 #      these, and if one doesn't exist on the host yet, Docker creates it
 #      as the wrong type (usually a directory) and the app fails to open it
@@ -75,10 +75,7 @@ setup_env_file ".env" "./data/vault" "localhost"
 setup_env_file ".env.docker" "/app/vault" "caldav"
 
 echo
-echo "== 2. memory.db / reminders.db / checkins.db / settings.db / alert_sounds.db /"
-echo "      device_errors.db / device_state.db /"
-echo "      writer_log.db / task_library.db"
-echo "      (docker-compose bind mounts) =="
+echo "== 2. app.db / memory.db (docker-compose bind mounts) =="
 DATA_DIR="./data"
 mkdir -p "$DATA_DIR"
 
@@ -100,9 +97,7 @@ ensure_db_file() {
     fi
 }
 
-for db in memory.db reminders.db checkins.db settings.db alert_sounds.db \
-          device_errors.db device_state.db \
-          writer_log.db task_library.db; do
+for db in app.db memory.db; do
     ensure_db_file "${DATA_DIR}/${db}"
 done
 

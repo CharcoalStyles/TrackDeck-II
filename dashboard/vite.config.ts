@@ -4,16 +4,15 @@ import tailwindcss from '@tailwindcss/vite'
 
 // Backend routes this SPA talks to — proxied to FastAPI in dev so the
 // browser sees everything as same-origin (matches prod, where FastAPI
-// serves the built SPA itself). See CLAUDE.md / plan §1 for why no
-// CORS middleware is needed either way.
+// serves the built SPA itself). No CORS middleware is
+// needed either way.
 const API_PATHS = [
-  'login', 'logout', 'health', 'text', 'agent-activity', 'voice', 'transcribe',
-  'synthesize', 'threads', 'vault', 'projects', 'settings', 'debug', 'device',
-  'alert-sounds', 'checkins', 'checkin', 'reminders', 'activity-log', 'calendar',
-  'reflection',
+  'login', 'logout', 'health', 'text', 'voice', 'transcribe', 'threads', 'settings',
+  'device', 'alert-sounds', 'checkin', 'reminders', 'reflection', 'today', 'captures',
+  'calendar-events', 'day-plans', 'task-library', 'admin',
 ]
 
-// A few of these paths (settings, reminders, projects, activity-log) are
+// A few of these paths (settings, reminders, admin) are
 // *also* top-level SPA routes — GET /settings serves JSON to a fetch()
 // call, but a real browser navigation/refresh at /settings needs Vite's
 // own SPA shell instead, or the proxy would forward the page load to the

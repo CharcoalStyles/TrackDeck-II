@@ -30,8 +30,8 @@ sdcard: {clk: 43, cmd: 44, d0: 39, d1: 40, d2: 41, d3: 42}
   Currently support DVP and MIPI camera, use can get camera settings use API `get_camera_cfg`
 
 - **LCD**  
-   Currently only support LCD on `S3_Korvo_V2` and `ESP32_P4_FUNCTION_EV`.
-   User can get LCD handle through API `board_get_lcd_handle` after `board_lcd_init`
+   The upstream LCD driver (`lcd_init.c`, `drv/tca9554.c`) is removed in this repo: the board has an
+   e-paper panel, driven by `components/port_bsp/port_display.cpp`. The `lcd` config lines still parse.
 
 ## Customized a New Board
 To reuse the pre-defined devices, follow these steps:
@@ -45,4 +45,3 @@ For new devices, you will need to manually modify the code.
 
 - `bsp_audio_codec_speaker_init`: Replaces `get_playback_handle`
 - `bsp_audio_codec_microphone_init`: Replaces `get_record_handle`
-- `bsp_display_new`: Replaces `board_get_lcd_handle`

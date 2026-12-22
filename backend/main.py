@@ -7,9 +7,9 @@ import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 import uvicorn
 from apscheduler.jobstores.base import JobLookupError
@@ -19,11 +19,10 @@ from fastapi import (
     Depends,
     FastAPI,
     HTTPException,
-    Query,
     Request,
 )
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, model_validator
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -68,16 +67,13 @@ from agent.runtime import (
     app_state,
     clear_thread,
     create_new_thread,
-    get_thread_debug,
     get_thread_messages,
     get_thread_size,
-    list_checkpoint_thread_ids,
-    list_threads,
-    rehydrate_threads_from_checkpoints,
     run_agent,
 )
 from agent.scheduler import (
     bedtime_trigger,
+    captures_due_trigger,
     calendar_sync_trigger,
     checkin_start_trigger,
     evening_trigger,
@@ -95,21 +91,20 @@ from agent.settings import (
     is_valid_max_history_tokens,
     is_valid_sync_interval_minutes,
     is_valid_timezone,
-    parse_mcp_servers,
     settings,
 )
-from agent.tools.all_tools import get_mcp_tools
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from jobs import checkin as checkin_jobs
 from jobs.bedtime import send_bedtime_reminder
+from jobs.captures_due import nudge_due_captures
 from jobs.calendar_sync import sync_calendar_reminders
 from jobs.day_start import start_of_day_setup
 from jobs.device_sync import build_sync_payload
 from jobs.evening import send_evening_message
 from jobs.morning import send_morning_message
 from jobs.reviews import send_monthly_review, send_weekly_review
-from jobs.reminders import create_test_reminder, fire_reminder
+from jobs.reminders import fire_reminder
 
 from utils import (
     alert_sounds_store,
@@ -125,10 +120,8 @@ from utils import (
 from utils import transcription
 from utils.caldav_client import ensure_collection_exists
 from utils.datetime import parse_local_datetime
-from utils.llm_client import describe_chat_llm
 from utils.lmstudio_client import LmStudioModel, fetch_models as fetch_lmstudio_models
-from utils.mailer import send_email
-from utils.notify import notify_device_error, notify_error, send_gotify
+from utils.notify import notify_device_error
 
 from voice import router as voice_router
 from routes.transcribe import router as transcribe_router
@@ -139,6 +132,7 @@ from routes.task_library import router as task_library_router
 from routes.captures import router as captures_router
 from routes.today import router as today_router
 from routes.calendar_events import router as calendar_events_router
+from routes.admin import router as admin_router
 
 # ---------------------------------------------------------------------------
 # Lifespan
@@ -153,8 +147,7 @@ async def _warm_whisper() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Every store below (settings.db, memory.db, ...) resolves
-    # its path as "data/<name>" relative to cwd — local dev and Docker
+    # app.db (utils/db.py) and memory.db resolve their paths as "data/<name>" relative to cwd — local dev and Docker
     # alike (see docker-compose.yml's matching bind-mount targets) — so
     # this has to exist before the very first one connects.
     Path("data").mkdir(exist_ok=True)
@@ -163,10 +156,14 @@ async def lifespan(app: FastAPI):
     # doesn't pay for the load (or the first-run download).
     asyncio.create_task(_warm_whisper())
 
-    # Load settings.db before anything below reads a setting — in
+    # Load saved settings before anything below reads one — in
     # particular before the cron jobs are registered further down, since
     # the trigger builders bake the configured times in at add_job() time.
-    await asyncio.to_thread(settings_store.init_db)
+    for store in (
+        settings_store, reminders_store, checkins_store, task_library_store,
+        alert_sounds_store, device_state, device_errors_store, writer_log,
+    ):
+        await asyncio.to_thread(store.init_db)
     apply_persisted(await asyncio.to_thread(settings_store.load_all))
     # The scheduler is built at import with the default zone; adopt the saved one.
     scheduler.configure(timezone=settings.zoneinfo())
@@ -190,25 +187,8 @@ async def lifespan(app: FastAPI):
             caldav_setup.get("error"),
         )
 
-    # Fetched once at startup, not per-request — settings.mcp_servers
-    # changes need a restart to take effect (see its docstring in
-    # agent/settings.py). Best-effort per server (get_mcp_tools() isolates
-    # failures), so one misbehaving MCP server never blocks the app from
-    # starting.
-    mcp_tools = await get_mcp_tools()
-    if mcp_tools:
-        logger.info("Loaded %d tool(s) from MCP servers: %s", len(mcp_tools), [t.name for t in mcp_tools])
-
     async with AsyncSqliteSaver.from_conn_string("data/memory.db") as checkpointer:
-        app_state.graph = build_graph(checkpointer, mcp_tools=mcp_tools)
-
-        # Dashboard sidebar (GET /threads) is sourced from app_state.threads/
-        # keywords, which are in-process dicts wiped by every restart even
-        # though memory.db itself is untouched — restore same-day threads
-        # so the chat page doesn't appear empty after a docker cycle.
-        restored = await rehydrate_threads_from_checkpoints()
-        if restored:
-            logger.info("Rehydrated %d thread(s) from memory.db after restart.", restored)
+        app_state.graph = build_graph(checkpointer)
 
         scheduler.add_job(
             send_morning_message,
@@ -240,6 +220,12 @@ async def lifespan(app: FastAPI):
             id="bedtime_reminder",
             replace_existing=True,
         )
+        scheduler.add_job(
+            nudge_due_captures,
+            trigger=captures_due_trigger(),
+            id="captures_due",
+            replace_existing=True,
+        )
         # next_run_time=now: also runs once immediately at startup, so an
         # event added/changed/removed manually (directly in a calendar app, not through
         # the agent) while the app was down gets picked up right away
@@ -257,12 +243,6 @@ async def lifespan(app: FastAPI):
         # scheduler's in-memory jobs are not. Anything already overdue (the
         # app was down past its fire time) fires now rather than being
         # silently dropped.
-        await asyncio.to_thread(reminders_store.init_db)
-        await asyncio.to_thread(device_state.init_db)
-        await asyncio.to_thread(alert_sounds_store.init_db)
-        await asyncio.to_thread(device_errors_store.init_db)
-        await asyncio.to_thread(writer_log.init_db)
-        await asyncio.to_thread(task_library_store.init_db)
         for reminder in await asyncio.to_thread(reminders_store.list_pending):
             due_local = datetime.fromtimestamp(reminder["due_at"], tz=timezone.utc)
             if due_local <= datetime.now(timezone.utc):
@@ -288,7 +268,6 @@ async def lifespan(app: FastAPI):
         # the source of truth. Expiry timers first, then not-yet-fired
         # one-shots, then a startup catch-up call in case the app was down
         # through today's checkin_start_time (start_of_day_setup is idempotent).
-        await asyncio.to_thread(checkins_store.init_db)
         for fired in await asyncio.to_thread(checkins_store.list_fired_awaiting_response):
             expire_at = datetime.fromtimestamp(fired["fired_at"], tz=timezone.utc) + checkin_jobs.CHECKIN_EXPIRY
             if expire_at <= datetime.now(timezone.utc):
@@ -368,7 +347,9 @@ async def prefer_spa_for_html_navigation(request: Request, call_next):
         and "text/html" in request.headers.get("accept", "")
         and not request.url.path.startswith(_SPA_PASSTHROUGH_PREFIXES)
     ):
-        return FileResponse(_SPA_INDEX)
+        # Without these the browser may keep the page under a URL such as
+        # /settings and hand it back to the page's own JSON request for it.
+        return FileResponse(_SPA_INDEX, headers={"Cache-Control": "no-cache", "Vary": "Accept"})
     return await call_next(request)
 
 
@@ -381,6 +362,7 @@ app.include_router(task_library_router)  # /task-library
 app.include_router(captures_router)  # /captures
 app.include_router(today_router)  # /today
 app.include_router(calendar_events_router)  # /calendar-events
+app.include_router(admin_router)  # /admin/jobs, /admin/device, /admin/device-errors, /admin/writer-log
 
 
 # ---------------------------------------------------------------------------
@@ -407,18 +389,10 @@ class TextRequest(BaseModel):
 class AssistantResponse(BaseModel):
     reply: str
     thread_id: str
-    keyword: str
-
-
-class ThreadSummary(BaseModel):
-    thread_id: str
-    keyword: str
-    last_activity: float
 
 
 class NewThreadResponse(BaseModel):
     thread_id: str
-    keyword: str
 
 
 class ThreadMessage(BaseModel):
@@ -436,21 +410,6 @@ class ThreadSizeResponse(BaseModel):
     budget_tokens: int
 
 
-class CheckinRecord(BaseModel):
-    id: str
-    category: str
-    prompt_text: str
-    status: str
-    scheduled_at: int
-    fired_at: int | None
-    resolved_at: int | None
-    answer: str | None
-
-
-class CheckinsTodayResponse(BaseModel):
-    checkins: list[CheckinRecord]
-
-
 class Reminder(BaseModel):
     id: str
     message: str
@@ -463,34 +422,6 @@ class Reminder(BaseModel):
 
 class RemindersResponse(BaseModel):
     reminders: list[Reminder]
-
-
-class DeviceError(BaseModel):
-    id: str
-    error_type: str
-    message: str | None
-    firmware_version: str | None
-    reset_reason: str | None
-    wake_reason: str | None
-    battery_mv: int | None
-    battery_pct: int | None
-    rssi_dbm: int | None
-    free_internal_heap_bytes: int | None
-    alerted: bool
-    created_at: int
-
-
-class DeviceErrorsResponse(BaseModel):
-    errors: list[DeviceError]
-
-
-class DebugThreadEntry(BaseModel):
-    thread_id: str
-    latest_checkpoint_id: str
-
-
-class DebugThreadsResponse(BaseModel):
-    threads: list[DebugThreadEntry]
 
 
 # ---------------------------------------------------------------------------
@@ -539,26 +470,13 @@ async def handle_text(
         one_shot=request.one_shot,
         mode=request.mode,
     )
-    return AssistantResponse(reply=result.reply, thread_id=result.thread_id, keyword=result.keyword)
-
-
-@app.get("/threads", response_model=list[ThreadSummary])
-async def get_threads(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Sidebar thread list, most recently active first. Threads are
-    threads regardless of whether they started from a voice command or
-    typed here — same keyword addressing, same nightly sweep."""
-    return [
-        {"thread_id": t.thread_id, "keyword": t.keyword, "last_activity": t.last_activity}
-        for t in list_threads()
-    ]
+    return AssistantResponse(reply=result.reply, thread_id=result.thread_id)
 
 
 @app.post("/threads/new", response_model=NewThreadResponse)
 async def new_thread(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Explicitly mint a new thread before any message is sent, so a
-    fresh 'New Chat' shows up in the sidebar immediately."""
-    info = create_new_thread()
-    return {"thread_id": info.thread_id, "keyword": info.keyword}
+    """Start a fresh conversation (the chat page's "New chat" button)."""
+    return {"thread_id": create_new_thread()}
 
 
 @app.get("/threads/{thread_id}/messages", response_model=ThreadMessagesResponse)
@@ -585,25 +503,6 @@ async def clear_thread_route(
     — a deliberate reset, as opposed to call_llm's automatic gradual trim."""
     await clear_thread(thread_id)
     return {"status": "cleared"}
-
-
-@app.get("/checkins/today", response_model=CheckinsTodayResponse)
-async def todays_checkins(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Today's check-in activity — answered, skipped, and expired — for
-    the dashboard's Check-Ins page. 'Today' is the user's local calendar
-    day (settings.timezone), the same bounds the scheduled jobs uses for the
-    nightly recap — not the waking-hours window jobs/checkin.py itself
-    schedules within, so a check-in resolved right before midnight still
-    counts as today rather than being cut off early.
-    """
-    local_tz = settings.zoneinfo()
-    now_local = datetime.now(local_tz)
-    start_local = datetime.combine(now_local.date(), dtime.min, tzinfo=local_tz)
-    end_local = datetime.combine(now_local.date(), dtime.max, tzinfo=local_tz)
-    start_ts = int(start_local.astimezone(timezone.utc).timestamp())
-    end_ts = int(end_local.astimezone(timezone.utc).timestamp())
-    reflections = await checkin_jobs.reflections_between(start_ts, end_ts)
-    return {"checkins": reflections}
 
 
 @app.get("/health")
@@ -671,11 +570,6 @@ class SettingsUpdate(BaseModel):
     # (_current_settings' gotify_token_set). Sending it here replaces the
     # stored value; omit it entirely to leave the existing token alone.
     gotify_token: str | None = None
-    # JSON-encoded {server_name: {enabled, transport, ...}} for MCP
-    # servers (agent/settings.py's mcp_servers). Unlike every other field
-    # here, this only takes effect on the next app restart — the tool
-    # list is fetched once at startup, not read fresh per request.
-    mcp_servers: str | None = None
     # Approximate token budget for message history sent to the LLM each
     # turn (agent/graph.py's call_llm, via trim_messages). No rescheduling
     # — read fresh on every agent turn.
@@ -689,7 +583,7 @@ class SettingsUpdate(BaseModel):
     # Blank is a valid "no pinned sound" state.
     chime_alert_sound_id: str | None = None
     # Which LM Studio model get_chat_llm()/call_llm build
-    # (utils/lmstudio_client.py, GET /debug/lmstudio-models).
+    # (utils/lmstudio_client.py, GET /settings/models).
     lmstudio_chat_model: str | None = None
     # LM Studio model for user-read prose (morning/evening messages and reviews); blank = same as chat model.
     lmstudio_writer_model: str | None = None
@@ -726,8 +620,6 @@ class SettingsUpdate(BaseModel):
             raise ValueError("device_poll_interval_seconds must be between 30 and 86400")
         if self.default_location is not None and not self.default_location.strip():
             raise ValueError("default_location cannot be blank")
-        if self.mcp_servers is not None:
-            parse_mcp_servers(self.mcp_servers)  # raises ValueError on anything malformed
         if self.max_history_tokens is not None and not is_valid_max_history_tokens(
             self.max_history_tokens
         ):
@@ -757,7 +649,6 @@ class SettingsResponse(BaseModel):
     gotify_url: str
     # Never the raw token — see _current_settings()'s comment.
     gotify_token_set: bool
-    mcp_servers: str
     max_history_tokens: int
     planning_template_note_id: str
     chime_alert_sound_id: str
@@ -789,7 +680,6 @@ def _current_settings() -> dict:
         # Never echo the raw token back to the browser — just whether one
         # is configured, enough for the Settings page's placeholder text.
         "gotify_token_set": bool(settings.gotify_token),
-        "mcp_servers": settings.mcp_servers,
         "max_history_tokens": settings.max_history_tokens,
         "planning_template_note_id": settings.planning_template_note_id,
         "chime_alert_sound_id": settings.chime_alert_sound_id,
@@ -808,7 +698,7 @@ async def get_settings(_: Annotated[None, Depends(auth.require_session_or_token)
 async def _apply_settings_update(update: SettingsUpdate) -> None:
     """Applies a SettingsUpdate to the live settings singleton, reschedules
     any affected APScheduler jobs, and persists changed fields to
-    settings.db."""
+    app.db."""
     changed: dict[str, str] = {}
 
     if update.default_location is not None:
@@ -819,7 +709,7 @@ async def _apply_settings_update(update: SettingsUpdate) -> None:
     if update.timezone is not None:
         reschedule_ids.update(
             ["morning_message", "evening_message", "weekly_review", "monthly_review",
-             "bedtime_reminder", "day_start"]
+             "bedtime_reminder", "captures_due", "day_start"]
         )
     reschedule_calendar_sync = update.calendar_sync_interval_minutes is not None
     if update.timezone is not None:
@@ -881,9 +771,6 @@ async def _apply_settings_update(update: SettingsUpdate) -> None:
     if update.gotify_token is not None:
         settings.gotify_token = update.gotify_token
         changed["gotify_token"] = update.gotify_token
-    if update.mcp_servers is not None:
-        settings.mcp_servers = update.mcp_servers
-        changed["mcp_servers"] = update.mcp_servers
     if update.max_history_tokens is not None:
         settings.max_history_tokens = update.max_history_tokens
         changed["max_history_tokens"] = str(update.max_history_tokens)
@@ -915,7 +802,7 @@ async def update_settings(
     """Update standing app-level toggles. Only fields present in the
     request body are changed. Takes effect immediately — settings are
     read fresh on every agent turn, no restart needed. Every changed
-    field is also write-through persisted to settings.db
+    field is also write-through persisted to app.db
     (utils/settings_store.py) so it survives a restart.
 
     timezone/evening_time/bedtime/calendar_sync_interval_minutes/morning_time/checkin_start_time
@@ -923,20 +810,9 @@ async def update_settings(
     as fixed triggers rather than being read fresh like the other settings.
     latest_checkin_time needs no reschedule — jobs/checkin.py reads it
     fresh at schedule-time, same as bedtime's use there today.
-
-    mcp_servers is the one exception to "takes effect immediately" — it's
-    persisted right away like everything else, but the agent's tool list
-    is only built once at startup (main.py's lifespan), so a changed or
-    newly-added MCP server needs an app restart before the agent can use
-    it.
     """
     await _apply_settings_update(update)
     return _current_settings()
-
-
-class LlmProviderResponse(BaseModel):
-    model: str | None
-    base_url: str | None
 
 
 class LmStudioModelsResponse(BaseModel):
@@ -944,7 +820,7 @@ class LmStudioModelsResponse(BaseModel):
     management_configured: bool
 
 
-@app.get("/debug/lmstudio-models", response_model=LmStudioModelsResponse)
+@app.get("/settings/models", response_model=LmStudioModelsResponse)
 async def get_lmstudio_models(_: Annotated[None, Depends(auth.require_session_or_token)]):
     """Every chat-capable model LM Studio currently has downloaded
     (utils/lmstudio_client.py, live, uncached — a local LAN call to
@@ -957,121 +833,6 @@ async def get_lmstudio_models(_: Annotated[None, Depends(auth.require_session_or
         "models": models,
         "management_configured": bool(os.environ.get("LMSTUDIO_MANAGEMENT_URL")),
     }
-
-
-@app.post("/debug/morning")
-async def trigger_morning_now(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Fires the morning day-ahead message now (a real Gotify push)."""
-    await send_morning_message()
-    return {"status": "sent"}
-
-
-@app.post("/debug/evening")
-async def trigger_evening_now(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Fires the evening message now: a real push, the daily commentary file
-    when that setting is on, and the nightly thread/keyword sweep."""
-    await send_evening_message()
-    return {"status": "sent"}
-
-
-@app.post("/debug/weekly-review")
-async def trigger_weekly_review_now(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Writes this week's review to Reviews/Weekly/ now and pushes it."""
-    await send_weekly_review()
-    return {"status": "sent"}
-
-
-@app.post("/debug/monthly-review")
-async def trigger_monthly_review_now(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Writes the monthly review (month per monthly_review_timing) to Reviews/Monthly/ now and pushes it."""
-    await send_monthly_review()
-    return {"status": "sent"}
-
-
-@app.post("/debug/email")
-async def trigger_test_email(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Sends a one-off test email to the email_to setting — confirms the SMTP_* env vars work."""
-    await asyncio.to_thread(send_email, "Test email", "This is a test email from the dashboard.")
-    return {"status": "sent"}
-
-
-@app.post("/debug/reminders/fire/{reminder_id}")
-async def trigger_reminder_now(
-    reminder_id: str, _: Annotated[None, Depends(auth.require_session_or_token)]
-):
-    """
-    Manually fires a specific pending reminder immediately, without waiting
-    for its scheduled time — useful for testing delivery without sitting
-    around for the real due time.
-    """
-    await fire_reminder(reminder_id)
-    return {"status": "fired"}
-
-
-@app.post("/debug/calendar-sync")
-async def trigger_calendar_sync_now(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    Manually runs a calendar reminder sync pass immediately, without
-    waiting for the calendar_sync_interval_minutes schedule — useful for
-    testing that a manually added/changed/removed calendar event (with a
-    native alarm set) picks up correctly.
-    """
-    await sync_calendar_reminders()
-    return {"status": "synced"}
-
-
-@app.post("/debug/bedtime")
-async def trigger_bedtime_reminder_now(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    Manually fires the bedtime reminder immediately, without waiting for
-    its scheduled time — sends a real Gotify push on every call.
-    """
-    await send_bedtime_reminder()
-    return {"status": "sent"}
-
-
-@app.post("/debug/checkin")
-async def trigger_checkin_now(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    Manually creates and immediately fires a test mental-health check-in,
-    bypassing the day's 3-5 target and waking-hours window — runs the
-    exact same create/schedule/fire path a real check-in takes (real DB
-    row, real thread, real Gotify push).
-    """
-    await checkin_jobs.trigger_test_checkin()
-    return {"status": "sent"}
-
-
-@app.post("/debug/notify")
-async def trigger_test_notification(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    Sends a one-off test Gotify push — useful for confirming
-    GOTIFY_URL/GOTIFY_TOKEN are configured correctly without triggering
-    a real job.
-    """
-    await asyncio.to_thread(
-        send_gotify, "Test Notification", "This is a test notification from the dashboard.", 5
-    )
-    return {"status": "sent"}
-
-
-@app.post("/debug/reminder")
-async def trigger_test_reminder(
-    _: Annotated[None, Depends(auth.require_session_or_token)],
-    delay_seconds: Annotated[int, Query(ge=1, le=3600)] = 10,
-    alert_sound_id: Annotated[str | None, Query()] = None,
-):
-    """
-    Creates a real pending reminder due `delay_seconds` from now (default
-    10s) and schedules it on the shared scheduler — exercises the full
-    ad-hoc reminder pipeline (store -> scheduler -> fire_reminder ->
-    Gotify) end to end, unlike /debug/reminders/fire/{id} which needs an
-    existing reminder id. alert_sound_id optionally pins which alert sound
-    the device should play (delivered via /device/sync) instead of its
-    default random pick.
-    """
-    reminder_id = await create_test_reminder(delay_seconds, alert_sound_id)
-    return {"status": "scheduled", "reminder_id": reminder_id}
 
 
 class ReminderUpdate(BaseModel):
@@ -1136,77 +897,6 @@ async def delete_reminder_route(
     except JobLookupError:
         pass
     return {"status": "cancelled"}
-
-
-@app.get("/debug/device-sync")
-async def preview_device_sync(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    Returns the exact payload POST /device/sync would send the ESP32-S3,
-    without recording any telemetry — lets the payload shape be checked
-    against firmware expectations without needing real hardware.
-    """
-    return await build_sync_payload()
-
-
-@app.get("/debug/device-state")
-async def get_device_state(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    Last telemetry the ESP32-S3 reported on its most recent POST
-    /device/sync call — last sync time, battery, wake reason, firmware
-    version. Empty dict if the device hasn't synced yet.
-    """
-    state = await asyncio.to_thread(device_state.get_state)
-    return state or {}
-
-
-@app.get("/debug/llm-provider", response_model=LlmProviderResponse)
-async def get_llm_provider(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    Model and base_url get_chat_llm() builds right now. No credentials included.
-    """
-    return describe_chat_llm()
-
-
-@app.get("/debug/threads", response_model=DebugThreadsResponse)
-async def debug_list_threads(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    Every thread_id that has ever run a turn through the graph, straight
-    from memory.db's checkpoint table — unlike GET /threads (which only
-    lists currently-addressable threads and is swept nightly), this
-    includes threads from before today's sweep or a past restart. Backs
-    the thread-debug dashboard page's thread picker.
-    """
-    return {"threads": await list_checkpoint_thread_ids()}
-
-
-@app.get("/debug/thread/{thread_id}")
-async def debug_thread(
-    thread_id: str, _: Annotated[None, Depends(auth.require_session_or_token)]
-):
-    """
-    Full, unfiltered per-thread trace for the thread-debug dashboard page:
-    the opening message, every turn including tool calls and their
-    results (GET /threads/{id}/messages filters these out for chat
-    rendering — this doesn't).
-    Note: there's no reasoning trace here — the model never emits
-    reasoning separate from tool calls or its final reply, so that part
-    isn't satisfiable without a reasoning-capable model swap.
-    """
-    return await get_thread_debug(thread_id)
-
-
-@app.get("/debug/writer-log")
-async def debug_writer_log(
-    _: Annotated[None, Depends(auth.require_session_or_token)],
-    thread_id: str | None = None,
-    limit: int = 100,
-):
-    """
-    Newest-first log of every split-model decision (agent/writer.py): per
-    final reply or long note argument, whether the tool model's draft was
-    kept or the writer model's text used, why, both texts, and latency.
-    """
-    return {"entries": await asyncio.to_thread(writer_log.get_writer_log, thread_id, max(1, min(limit, 500)))}
 
 
 class DeviceTelemetry(BaseModel):
@@ -1325,20 +1015,6 @@ async def device_error(
         int(time.time()),
     )
     return {"status": "sent" if sent else "suppressed"}
-
-
-@app.get("/device/errors", response_model=DeviceErrorsResponse)
-async def list_device_errors(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """
-    History of device-reported errors (POST /device/error above), most
-    recent first, for the dashboard's Errors page. Includes suppressed
-    occurrences too (deduped by notify.notify_device_error's per-
-    error_type cooldown), not just ones that actually triggered a Gotify
-    alert — so a repeatedly-firing condition is visible even while the
-    notification channel itself is being throttled.
-    """
-    errors = await asyncio.to_thread(device_errors_store.list_recent)
-    return {"errors": [{**e, "alerted": bool(e["alerted"])} for e in errors]}
 
 
 async def _skip_checkin(checkin_id: str) -> dict:

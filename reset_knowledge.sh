@@ -8,30 +8,22 @@
 # comments). setup.sh never overwrites .env/.env.docker/.env.example, so
 # this never touches those either. Run from the project root.
 #
-# Every store (settings.db, memory.db, ...) resolves its path
-# as "data/<name>" relative to cwd, so local (`uv run uvicorn ...`) and
-# Docker (`docker compose up`) both always land on the same ./data/
-# location — nothing candidate/deployment-mode-specific to search for.
+# Both databases live at "data/<name>" relative to cwd, so local
+# (`uv run uvicorn ...`) and Docker (`docker compose up`) each have their own
+# ./data/; this script clears the one next to it.
 #
 # The Obsidian vault (captures, check-ins, reviews, planning notes) is NOT touched
 # by default. It's synced live to every device you've paired via
 # Syncthing — deleting it here would delete it everywhere once sync
 # runs. Pass --vault if you genuinely want that too.
 #
-# checkins.db (check-in scheduling state; the answers live in the vault under
-# Check-ins/, see utils/checkins_store.py + utils/checkin_log.py)
-# and device_errors.db (device error history, see utils/device_errors_store.py)
-# are also NOT touched, deliberately and unconditionally — they're
-# structured logs meant to persist for future review use, not
-# disposable state like memory.db is.
-#
-# settings.db (standing app-level toggles, see utils/settings_store.py) is
-# likewise NOT touched — it's durable configuration (timezone, evening
-# time, Gotify credentials, etc.), not accumulated memory.
+# app.db (settings, reminders, the task library, check-in scheduling, device
+# errors, the writer log; see utils/db.py) is also NOT touched: it is
+# configuration and history, not disposable state like memory.db is.
 #
 # The bundled Radicale calendar data (./data/radicale) is likewise NOT
 # touched — it's real calendar events, the same "not disposable" category
-# as the vault and checkins.db, not derived/rebuildable state.
+# as the vault, not derived/rebuildable state.
 #
 # Usage:
 #   ./reset_knowledge.sh                 reset memory/index/checkpoints only
@@ -49,7 +41,7 @@ for arg in "$@"; do
         --vault) WIPE_VAULT=true ;;
         --dry-run) DRY_RUN=true ;;
         --help|-h)
-            sed -n '2,33p' "$0"
+            sed -n '2,31p' "$0"
             exit 0
             ;;
         *)
@@ -93,9 +85,7 @@ if $WIPE_VAULT; then
     echo "    Deleting it here deletes your notes everywhere, once sync runs."
 fi
 echo
-echo "In-memory state (active keyword-addressed threads, the current session)"
-echo "is NOT covered by this script — that only clears by restarting the app,"
-echo "since it was never written to disk in the first place."
+echo "The current thread is held in memory, so it only clears by restarting the app."
 echo
 
 if $DRY_RUN; then

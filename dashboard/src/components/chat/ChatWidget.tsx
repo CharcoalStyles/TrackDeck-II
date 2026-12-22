@@ -8,27 +8,18 @@ function formatTokenCount(n: number): string {
 
 interface ChatWidgetProps {
   threadId: string | null
-  oneShot?: boolean
   greeting?: string | null
-  alwaysGreetIfEmpty?: boolean
-  onSendStart?: () => void
-  onReply?: (data: { reply: string; thread_id: string; keyword: string }) => void
+  onReply?: (data: { reply: string; thread_id: string }) => void
 }
 
 export default function ChatWidget({
   threadId,
-  oneShot = false,
   greeting = null,
-  alwaysGreetIfEmpty = false,
-  onSendStart,
   onReply,
 }: ChatWidgetProps) {
   const { messages, send, isSending, size, clearConversation } = useChat({
     threadId,
-    oneShot,
     greeting,
-    alwaysGreetIfEmpty,
-    onSendStart,
     onReply,
   })
   const voice = useVoiceInput()
@@ -130,7 +121,7 @@ export default function ChatWidget({
           disabled={disabled}
           aria-label="Dictate message"
           title="Dictate message"
-          className={`rounded-full px-3.5 py-2.5 text-base font-semibold text-white transition-colors disabled:opacity-70 ${
+          className={`rounded-full px-3.5 py-2.5 font-semibold text-white transition-colors disabled:opacity-70 ${
             voice.state === 'recording'
               ? 'animate-pulse bg-danger-hover'
               : voice.state === 'transcribing'

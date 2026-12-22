@@ -28,22 +28,19 @@ WORKDIR /app
 # $HOME by default. The non-root UID docker-compose.yml runs this
 # container as (`user:`) has no /etc/passwd entry, so $HOME is unset,
 # and each of those falls back to an unwritable path under `/` one at a
-# time as it's hit (first the cache dir, then uv's tool-install dir for
-# `uvx`, ...). Fix the actual cause once instead of chasing each path:
-# HOME is also one of the few vars mcp.client.stdio forwards to
-# subprocesses by default, so this covers `uvx` (spawned for the
-# searxng MCP server) automatically too, no per-var passthrough needed.
+# time as it's hit (the cache dir first). Fix the actual cause once instead of chasing
+# each path.
 ENV HOME=/tmp
 
-# docker-compose.yml bind-mounts many individual files/dirs under
-# /app/data/ (memory.db, ...) but never /app/data itself —
+# docker-compose.yml bind-mounts individual files/dirs under
+# /app/data/ (app.db, ...) but never /app/data itself —
 # and .dockerignore excludes data/ from the build context entirely, so
 # without this the directory doesn't exist in the image. Docker would
 # then auto-create it as root the moment the bind mounts are set up, at
 # container-start, before the app (running as an arbitrary non-root UID
 # via docker-compose.yml's `user:`) ever runs — and sqlite can't create
 # its -journal/-wal files in a directory it can't write to ("attempt to
-# write a readonly database"), even though memory.db itself is writable.
+# write a readonly database"), even though app.db itself is writable.
 RUN mkdir -p /app/data && chmod 777 /app/data
 
 # faster-whisper pulls its model from Hugging Face on first use (see

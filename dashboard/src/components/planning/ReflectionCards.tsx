@@ -1,16 +1,13 @@
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { api } from '../api/client'
-import Card from '../components/Card'
-import SaveStatus, { type SaveState } from '../components/SaveStatus'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '../../api/client'
+import Card from '../Card'
+import SaveStatus, { type SaveState } from '../SaveStatus'
 
-const TODAY = new Date().toISOString().slice(0, 10)
-
-export default function ReflectionPage() {
-  const [searchParams, setSearchParams] = useSearchParams()
-  const date = searchParams.get('date') || TODAY
-  const session = searchParams.get('session') || 'planning'
+// The saved plan for one day and the evening half of day planning: how it went.
+export default function ReflectionCards({ date, onSelectDate }: { date: string; onSelectDate: (date: string) => void }) {
+  const queryClient = useQueryClient()
+  const today = new Date().toLocaleDateString('en-CA')
   const [status, setStatus] = useState<SaveState>('idle')
 
   const historyQuery = useQuery({
@@ -27,13 +24,16 @@ export default function ReflectionPage() {
   const [adjustments, setAdjustments] = useState('')
 
   const reflectionQuery = useQuery({
-    queryKey: ['reflection', date, session],
+    queryKey: ['reflection', date],
+    retry: false, // a day without a plan is a 404
     queryFn: async () => {
-      const { data, error } = await api.GET('/reflection', { params: { query: { date, session } } })
+      const { data, error } = await api.GET('/reflection', { params: { query: { date } } })
       if (error) throw new Error('No planning note found for this day.')
       return data
     },
   })
+
+  useEffect(() => setStatus('idle'), [date])
 
   useEffect(() => {
     if (!reflectionQuery.data) return
@@ -48,7 +48,7 @@ export default function ReflectionPage() {
       const { error } = await api.POST('/reflection', {
         body: {
           date,
-          session,
+          session: 'planning',
           energy_rating: energyRating || null,
           what_worked_well: whatWorkedWell || null,
           what_had_friction: whatHadFriction || null,
@@ -58,51 +58,26 @@ export default function ReflectionPage() {
       if (error) throw new Error()
     },
     onMutate: () => setStatus('saving'),
-    onSuccess: () => setStatus('saved'),
+    onSuccess: () => {
+      setStatus('saved')
+      queryClient.invalidateQueries({ queryKey: ['reflection', 'history'] })
+    },
     onError: () => setStatus('error'),
   })
-
-  const selectDate = (nextDate: string) => {
-    setStatus('idle')
-    setSearchParams({ date: nextDate, session })
-  }
 
   const history = historyQuery.data ?? []
 
   return (
-    <div className="flex flex-col gap-4 w-full max-w-xl">
-      {history.length > 0 && (
-        <Card>
-          <h2 className="mb-2 text-sm font-semibold text-text-muted">Past reflections</h2>
-          <div className="flex flex-col gap-1">
-            {history.map((entry) => (
-              <button
-                key={entry.date}
-                type="button"
-                onClick={() => selectDate(entry.date)}
-                className={`flex items-center justify-between rounded px-2 py-1 text-left text-sm hover:bg-card-alt ${
-                  entry.date === date ? 'bg-card-alt text-accent' : 'text-text-primary'
-                }`}>
-                <span>
-                  {entry.date}
-                  {entry.date === TODAY && ' (today)'}
-                </span>
-                {!entry.has_reflection && <span className="text-xs text-text-muted">no reflection yet</span>}
-              </button>
-            ))}
-          </div>
-        </Card>
-      )}
-
+    <div className="flex flex-col gap-4">
       <Card>
         <h2 className="mb-1 text-lg font-semibold">
-          {reflectionQuery.data?.title ?? 'End of Day Reflection'}
+          {reflectionQuery.data?.title ?? 'Saved plan'}
         </h2>
         <p className="mb-3 text-sm text-text-muted">{date}</p>
 
         {reflectionQuery.isPending && <p className="text-sm text-text-muted">Loading...</p>}
         {reflectionQuery.isError && (
-          <p className="text-sm text-danger">No planning note found for {date}.</p>
+          <p className="text-sm text-text-muted">No plan saved for this day yet.</p>
         )}
 
         {reflectionQuery.data?.schedule && (
@@ -114,6 +89,7 @@ export default function ReflectionPage() {
 
       {reflectionQuery.data && (
         <Card>
+          <h2 className="mb-3 text-lg font-semibold">How did it go?</h2>
           <div className="mb-3 flex flex-col gap-1">
             <label className="text-sm text-text-muted">Energy & Mood (1-10)</label>
             <input
@@ -158,6 +134,29 @@ export default function ReflectionPage() {
             Save
           </button>
           <SaveStatus state={status} />
+        </Card>
+      )}
+
+      {history.length > 0 && (
+        <Card>
+          <h2 className="mb-2 text-sm font-semibold text-text-muted">Past days</h2>
+          <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+            {history.map((entry) => (
+              <button
+                key={entry.date}
+                type="button"
+                onClick={() => onSelectDate(entry.date)}
+                className={`flex items-center justify-between rounded px-2 py-1 text-left text-sm hover:bg-card-alt ${
+                  entry.date === date ? 'bg-card-alt text-accent' : 'text-text-primary'
+                }`}>
+                <span>
+                  {entry.date}
+                  {entry.date === today && ' (today)'}
+                </span>
+                {!entry.has_reflection && <span className="text-xs text-text-muted">no reflection yet</span>}
+              </button>
+            ))}
+          </div>
         </Card>
       )}
     </div>

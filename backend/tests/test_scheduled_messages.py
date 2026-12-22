@@ -249,9 +249,29 @@ def test_captures_line_counts_and_links(env, monkeypatch):
     assert evening.captures_line(DAY) == "1 unticked capture."
     daily_notes.append_capture(_at(10), "two")
     monkeypatch.setattr(settings, "public_base_url", "https://pa.example.com/")
-    assert evening.captures_line(DAY) == "2 unticked captures. https://pa.example.com/captures"
+    assert evening.captures_line(DAY) == "2 unticked captures. https://pa.example.com/"
     daily_notes.append_capture(_at(9, day=date(2026, 10, 15)), "older")
     assert evening.captures_line(DAY).startswith("3 unticked captures (1 from earlier days).")
+
+
+def test_due_captures_are_labelled_and_come_first(env):
+    daily_notes.append_capture(_at(9), "no deadline")
+    daily_notes.append_capture(_at(9), "nappies", "2026-10-25")
+    daily_notes.append_capture(_at(9), "rego", "2026-10-22")
+    daily_notes.append_capture(_at(9), "library books", "2026-10-20")
+    assert day_context.render_open_captures(DAY).splitlines() == [
+        "- 09:00 library books (overdue, was due Tue 20 Oct)",
+        "- 09:00 rego (due today)",
+        "- 09:00 nappies (by Sun 25 Oct)",
+        "- 09:00 no deadline",
+    ]
+
+
+def test_evening_captures_line_names_what_is_due(env):
+    daily_notes.append_capture(_at(9), "nappies", "2026-10-25")
+    daily_notes.append_capture(_at(9), "rego", "2026-10-22")
+    daily_notes.append_capture(_at(9), "call mum", "2026-10-23")
+    assert evening.captures_line(DAY).splitlines()[1:] == ["- rego (due today)", "- call mum (due tomorrow)"]
 
 
 def test_evening_message_structure_and_order(env, monkeypatch):
@@ -389,14 +409,12 @@ def test_evening_failure_reports_error_but_still_sweeps(env, monkeypatch, sent):
     assert sent["sweeps"] == 1
 
 
-def test_sweep_clears_thread_registry(env):
+def test_sweep_starts_a_fresh_thread(env):
     from agent.runtime import app_state
 
-    app_state.threads["t1"] = object()
-    app_state.keywords["copper wolf"] = "t1"
     app_state.default_thread_id = "t1"
     asyncio.run(evening.sweep_threads())
-    assert not app_state.threads and not app_state.keywords and app_state.default_thread_id is None
+    assert app_state.default_thread_id is None
 
 
 def test_weekly_push_is_clipped(env, monkeypatch):

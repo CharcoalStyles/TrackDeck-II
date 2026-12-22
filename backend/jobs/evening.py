@@ -6,17 +6,16 @@ at settings.evening_time. Deliberately NOT a recap of the day: the assistant
 cannot know what the user actually did, so it would invent. The message is
 assembled entirely by code, with no model call:
   1. bedtime tonight
-  2. how many captures are still unticked, with a link to the Captures page
+  2. how many captures are still unticked, with a link to the dashboard,
+     naming any that are overdue or due by tomorrow
   3. tomorrow's calendar and reminders
 Check-in answers are not in it; they stay in the vault's Check-ins/ notes.
 With settings.daily_commentary on, the same text is saved to
 Reviews/Daily/YYYY-MM-DD.md.
 
-Also the nightly housekeeping that used to ride on the digest: sweep the
-thread/keyword registry (keyword-addressed threads are a same-day
-concept), prune stale thread locks and old raw voice recordings. The
-sweep runs even if the message failed — silently keeping yesterday's
-keywords alive would be the worse failure.
+Also the nightly housekeeping: forget the current thread so tomorrow starts
+fresh, and prune stale thread locks and old raw voice recordings. It runs
+even if the message failed.
 """
 from __future__ import annotations
 
@@ -47,7 +46,12 @@ def captures_line(today: date) -> str:
     older = sum(1 for c in open_ if c["date"] != today.isoformat())
     line = f"{count} unticked {noun}" + (f" ({older} from earlier days)." if older else ".")
     if settings.public_base_url:
-        line += f" {settings.public_base_url.rstrip('/')}/captures"
+        line += f" {settings.public_base_url.rstrip('/')}/"
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    due = [c for c in open_ if c["due"] and c["due"] <= tomorrow]
+    for c in sorted(due, key=lambda c: c["due"]):
+        label = " (due tomorrow)" if c["due"] == tomorrow else day_context.due_label(c["due"], today)
+        line += f"\n- {c['text']}{label}"
     return line
 
 
@@ -98,15 +102,9 @@ def _prune_received_notes() -> int:
 
 
 async def sweep_threads() -> None:
-    freed = len(app_state.threads)
-    app_state.threads.clear()
-    app_state.keywords.clear()
     app_state.default_thread_id = None
     pruned = prune_thread_locks()
-    logger.info(
-        "Cleared %d addressable thread keyword(s) for the new day (%d stale lock(s) pruned).",
-        freed, pruned,
-    )
+    logger.info("Thread reset for the new day (%d stale lock(s) pruned).", pruned)
     try:
         notes_pruned = await asyncio.to_thread(_prune_received_notes)
         logger.info("Pruned %d received voice recording(s) older than a day.", notes_pruned)

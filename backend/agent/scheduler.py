@@ -11,6 +11,7 @@ Jobs currently registered against this scheduler (see main.py's lifespan):
   - "evening_message" — jobs/evening.py, cron via evening_trigger()
   - "weekly_review" — jobs/reviews.py, Sundays via weekly_trigger()
   - "monthly_review" — jobs/reviews.py, last evening or first morning via monthly_trigger()
+  - "captures_due" — jobs/captures_due.py, midday via captures_due_trigger()
   - "bedtime_reminder" — jobs/bedtime.py, cron via bedtime_trigger()
   - "calendar_reminder_sync" — jobs/calendar_sync.py, interval via
     calendar_sync_trigger()
@@ -52,6 +53,10 @@ def monthly_trigger() -> CronTrigger:
     return CronTrigger(day=day, hour=hour, minute=minute, timezone=settings.zoneinfo())
 
 
+def captures_due_trigger() -> CronTrigger:
+    return CronTrigger(hour=12, timezone=settings.zoneinfo())
+
+
 def bedtime_trigger() -> CronTrigger:
     hour, minute = (int(p) for p in settings.bedtime.split(":"))
     return CronTrigger(hour=hour, minute=minute, timezone=settings.zoneinfo())
@@ -77,6 +82,7 @@ _TIME_JOB_TRIGGERS = {
     "weekly_review": weekly_trigger,
     "monthly_review": monthly_trigger,
     "bedtime_reminder": bedtime_trigger,
+    "captures_due": captures_due_trigger,
     "day_start": checkin_start_trigger,
 }
 

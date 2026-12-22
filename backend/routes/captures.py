@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -32,6 +32,8 @@ class Capture(BaseModel):
     time: str
     text: str
     done: bool
+    # The day it is due ("YYYY-MM-DD"), if any.
+    due: Optional[str] = None
     # Where it came from (voice, text, device, dashboard) and how it got
     # saved ("tool": the model chose jot_note; "fallback": a one-shot turn
     # where no tool was chosen, so the app saved it). None for captures typed
@@ -52,11 +54,15 @@ class CapturesResponse(BaseModel):
 
 class CaptureCreate(BaseModel):
     text: str
+    # "YYYY-MM-DD"; left out, it is read from the text ("by Friday").
+    due: Optional[str] = None
 
 
 class CaptureEdit(BaseModel):
     text: Optional[str] = None
     done: Optional[bool] = None
+    # "YYYY-MM-DD", or "" to clear it.
+    due: Optional[str] = None
 
 
 class CaptureConvert(BaseModel):
@@ -68,9 +74,12 @@ class CaptureConvert(BaseModel):
 
 
 def _check_date(date_str: str) -> str:
-    if not _DATE_RE.match(date_str):
-        raise HTTPException(status_code=422, detail="date must be YYYY-MM-DD")
-    return date_str
+    try:
+        if _DATE_RE.match(date_str) and date.fromisoformat(date_str):
+            return date_str
+    except ValueError:
+        pass
+    raise HTTPException(status_code=422, detail="date must be YYYY-MM-DD")
 
 
 def _today() -> datetime:
@@ -121,12 +130,10 @@ async def list_captures(
 async def add_capture(body: CaptureCreate, _: Annotated[None, Depends(auth.require_session_or_token)]):
     if not body.text.strip():
         raise HTTPException(status_code=422, detail="text cannot be empty")
-    capture_id = await asyncio.to_thread(save_capture, body.text, "dashboard", "form")
-    now = _today()
-    return {
-        "id": capture_id, "time": f"{now:%H:%M}", "text": " ".join(body.text.split()), "done": False,
-        "source": "dashboard", "via": "form",
-    }
+    if body.due:
+        _check_date(body.due)
+    capture = await asyncio.to_thread(save_capture, body.text, "dashboard", "form", body.due)
+    return {**capture, "source": "dashboard", "via": "form"}
 
 
 @router.patch("/captures/{date_str}/{capture_id}", response_model=Capture)
@@ -137,16 +144,18 @@ async def edit_capture(
     _: Annotated[None, Depends(auth.require_session_or_token)],
 ):
     _check_date(date_str)
+    if body.due:
+        _check_date(body.due)
     before = next((c for c in daily_notes.read_captures(date_str) if c["id"] == capture_id), None)
     try:
         updated = await asyncio.to_thread(
-            daily_notes.update_capture, date_str, capture_id, text=body.text, done=body.done
+            daily_notes.update_capture, date_str, capture_id, text=body.text, done=body.done, due=body.due
         )
     except ValueError:
         raise HTTPException(status_code=422, detail="text cannot be empty")
     if updated is None or before is None:
         raise HTTPException(status_code=404, detail="capture not found")
-    changed = [f for f in ("text", "done") if updated[f] != before[f]]
+    changed = [f for f in ("text", "done", "due") if updated[f] != before[f]]
     if changed:
         event_log.log_event(
             "edit", artifact_type="capture", action="update", capture_id=capture_id, date=date_str,
@@ -169,7 +178,8 @@ async def delete_capture(
         raise HTTPException(status_code=404, detail="capture not found")
     event_log.log_event(
         "edit", artifact_type="capture", action="delete", capture_id=capture_id, date=date_str,
-        fields=["text", "done"], before={"text": removed["text"], "done": removed["done"]}, after=None,
+        fields=["text", "done", "due"],
+        before={f: removed[f] for f in ("text", "done", "due")}, after=None,
         source="dashboard", origin_interaction_id=event_log.origin_of("capture", capture_id),
     )
     return {"deleted": capture_id}

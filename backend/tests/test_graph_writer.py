@@ -41,7 +41,6 @@ class FakeToolModel:
 def env(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "lmstudio_chat_model", "lfm-test")
     monkeypatch.setattr(settings, "lmstudio_writer_model", "gemma-test")
-    monkeypatch.setattr(writer_log, "DB_PATH", str(tmp_path / "w.db"))
     writer_log.init_db()
 
     async def budget(model=None):
@@ -57,10 +56,10 @@ def env(monkeypatch, tmp_path):
 
     monkeypatch.setattr(writer, "_invoke", fake_writer)
 
-    def make(replies, mcp_tools=None):
+    def make(replies):
         fake = FakeToolModel(replies)
         monkeypatch.setattr(graph_mod, "get_chat_llm", lambda temperature=0.7: fake)
-        return fake, graph_mod.build_graph(MemorySaver(), mcp_tools=mcp_tools)
+        return fake, graph_mod.build_graph(MemorySaver())
 
     return make, state
 
@@ -125,9 +124,8 @@ def test_mode_tool_names_exist():
     from agent.tools.all_tools import get_tools
 
     known = {t.name for t in get_tools()}
-    mcp_only = {"search_web"}  # comes from the MCP search server, not get_tools()
     for mode_key, names in graph_mod.MODE_TOOL_NAMES.items():
-        missing = set(names) - known - mcp_only
+        missing = set(names) - known
         assert not missing, f"{mode_key}: unknown tools {missing}"
 
 
@@ -149,50 +147,3 @@ def test_tonight_event_fixes_copied_date_and_replies_from_the_result(env, monkey
     assert puts[0]["start_iso"] == "20261015T091500Z"
     assert result["messages"][-1].content == "Added 'Landed at the courtyard studio' for today, Thursday 15 October, 8:15 PM to 9:15 PM."
     assert state["writer_calls"] == []
-
-
-def test_write_in_same_batch_as_a_lookup_is_held_back_until_the_next_step(env, monkeypatch):
-    from agent.tools import calendar as cal
-
-    make, _ = env
-    monkeypatch.setattr(settings, "timezone", "Australia/Sydney")
-    monkeypatch.setattr(cal, "get_event", lambda uid: {"success": True, "event": {"location": "Questacon"}})
-    puts = []
-    monkeypatch.setattr(cal, "create_or_update_event", lambda **kw: puts.append(kw) or {"success": True})
-
-    @tool
-    def search_web(query: str) -> str:
-        """Pretend web search."""
-        assert not puts, "the search must run before any write"
-        return '{"results": [{"title": "Questacon After Dark"}]}'
-
-    update_args = {
-        "uid": "u1", "title": "Questacon After Dark",
-        "start": "2099-10-16 18:30:00", "end": "2099-10-16 21:00:00",
-    }
-    batch = AIMessage(content="", tool_calls=[
-        {"name": "search_web", "id": "s1", "args": {"query": "Questacon event"}},
-        {"name": "update_calendar_event", "id": "u1", "args": update_args},
-    ])
-    retry = AIMessage(content="", tool_calls=[{"name": "update_calendar_event", "id": "u2", "args": update_args}])
-    fake, g = make([batch, retry, AIMessage(content="Updated.")], mcp_tools=[search_web])
-
-    result = invoke(g, "search the web for details and update the event", one_shot=True)
-
-    tool_msgs = [m for m in result["messages"] if m.type == "tool"]
-    assert [m.tool_call_id for m in tool_msgs] == ["s1", "u1", "u2"]
-    assert tool_msgs[0].content.startswith('{"results"')
-    assert tool_msgs[1].content.startswith("Failed to run update_calendar_event yet")
-    assert tool_msgs[2].content.startswith("Event updated successfully")
-    assert len(puts) == 1 and puts[0]["location"] == "Questacon"
-
-
-def test_defer_writes_after_lookup_only_when_both_are_present():
-    calls = lambda *names: [{"name": n, "id": n, "args": {}} for n in names]
-    run, held = graph_mod.defer_writes_after_lookup(calls("search_web", "get_calendar_events", "update_calendar_event", "add_planning_task"))
-    assert [c["name"] for c in run] == ["search_web", "get_calendar_events"]
-    assert [c["name"] for c in held] == ["update_calendar_event", "add_planning_task"]
-    run, held = graph_mod.defer_writes_after_lookup(calls("add_calendar_event", "set_reminder"))
-    assert len(run) == 2 and held == []
-    run, held = graph_mod.defer_writes_after_lookup(calls("fetch_webpage", "get_todays_events"))
-    assert len(run) == 2 and held == []

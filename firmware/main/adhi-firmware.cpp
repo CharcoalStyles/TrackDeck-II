@@ -89,7 +89,7 @@ static const char *TAG = "bringup";
 // every commit that changes main/ or components/ source, in the same
 // commit as the change itself -- this is the single point of truth for
 // both /device/sync and /device/error, so bumping here covers both.
-#define FIRMWARE_VERSION "0.6.0-alert-sounds"
+#define FIRMWARE_VERSION "0.7.0-lean"
 
 static EventGroupHandle_t s_wifi_event_group;
 static int s_wifi_retry_count = 0;
@@ -2492,7 +2492,7 @@ static void run_push_to_talk_cycle(void) {
     int battery_pct = Get_Batterylevel();
 
     // Codec_StartInit() expects the shared I2C bus already up (the
-    // normal cycle gets this for free via its own RTC/SHTC3 init before
+    // normal cycle gets this for free via its own RTC init before
     // ever touching audio; found missing here via hardware testing --
     // codec_board logged a harmless-but-confusing "port has not been
     // initialized" error before self-recovering).
@@ -2622,7 +2622,11 @@ extern "C" void app_main(void) {
         handle_reminder_only_wake(&rtc_dev);
     }
 
-    Shtc3_Init(i2c_bus); // only the full cycle below needs temp/humidity
+    // The unused temp/humidity sensor stays asleep through deep sleep, so
+    // once per power-on is enough.
+    if (strcmp(wake_reason, "power_on") == 0) {
+        Shtc3_PowerDown(i2c_bus);
+    }
 
     // Read before wifi/sync, not after -- F1 (PROJECT_PLAN.md) wants
     // battery_mv in the sync request body itself, not just logged
@@ -2731,10 +2735,6 @@ extern "C" void app_main(void) {
     // s_last_cycle_time_awake_ms's declaration above.
     s_last_cycle_time_awake_ms = (esp_timer_get_time() - s_boot_time_us) / 1000;
     ESP_LOGI(TAG, "this cycle's wake-to-sync-response time: %lldms", (long long)s_last_cycle_time_awake_ms);
-
-    float temp_c = 0, humidity_pct = 0;
-    Shtc3_ReadTempHumi(&temp_c, &humidity_pct);
-    ESP_LOGI(TAG, "SHTC3: temp=%.1fC humidity=%.1f%%", temp_c, humidity_pct);
 
     // F8: on a failed cycle, still redraw (from the persisted summary,
     // not a fresh snapshot) with a "SYNC FAILED" notice -- CLAUDE.md's

@@ -354,6 +354,105 @@ export interface paths {
         patch: operations["edit_event_calendar_events__uid__patch"];
         trace?: never;
     };
+    "/admin/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Jobs */
+        get: operations["list_jobs_admin_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Job
+         * @description Run one job now and wait for it. The scheduled messages report their
+         *     own failures by push (jobs/*.py), so "done" means the job ran, not that
+         *     every delivery succeeded.
+         */
+        post: operations["run_job_admin_jobs__job_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Device State
+         * @description Telemetry from the device's last sync; null before the first one.
+         */
+        get: operations["get_device_state_admin_device_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/device-errors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Device Errors
+         * @description Newest first, including repeats whose push was held back.
+         */
+        get: operations["list_device_errors_admin_device_errors_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/writer-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Writer Log
+         * @description Newest first: who wrote each reply (agent/writer.py) and why.
+         */
+        get: operations["get_writer_log_admin_writer_log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/login": {
         parameters: {
             query?: never;
@@ -405,28 +504,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/threads": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Threads
-         * @description Sidebar thread list, most recently active first. Threads are
-         *     threads regardless of whether they started from a voice command or
-         *     typed here — same keyword addressing, same nightly sweep.
-         */
-        get: operations["get_threads_threads_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/threads/new": {
         parameters: {
             query?: never;
@@ -438,8 +515,7 @@ export interface paths {
         put?: never;
         /**
          * New Thread
-         * @description Explicitly mint a new thread before any message is sent, so a
-         *     fresh 'New Chat' shows up in the sidebar immediately.
+         * @description Start a fresh conversation (the chat page's "New chat" button).
          */
         post: operations["new_thread_threads_new_post"];
         delete?: never;
@@ -491,31 +567,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/checkins/today": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Todays Checkins
-         * @description Today's check-in activity — answered, skipped, and expired — for
-         *     the dashboard's Check-Ins page. 'Today' is the user's local calendar
-         *     day (settings.timezone), the same bounds the scheduled jobs uses for the
-         *     nightly recap — not the waking-hours window jobs/checkin.py itself
-         *     schedules within, so a check-in resolved right before midnight still
-         *     counts as today rather than being cut off early.
-         */
-        get: operations["todays_checkins_checkins_today_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/health": {
         parameters: {
             query?: never;
@@ -552,7 +603,7 @@ export interface paths {
          * @description Update standing app-level toggles. Only fields present in the
          *     request body are changed. Takes effect immediately — settings are
          *     read fresh on every agent turn, no restart needed. Every changed
-         *     field is also write-through persisted to settings.db
+         *     field is also write-through persisted to app.db
          *     (utils/settings_store.py) so it survives a restart.
          *
          *     timezone/evening_time/bedtime/calendar_sync_interval_minutes/morning_time/checkin_start_time
@@ -560,12 +611,6 @@ export interface paths {
          *     as fixed triggers rather than being read fresh like the other settings.
          *     latest_checkin_time needs no reschedule — jobs/checkin.py reads it
          *     fresh at schedule-time, same as bedtime's use there today.
-         *
-         *     mcp_servers is the one exception to "takes effect immediately" — it's
-         *     persisted right away like everything else, but the agent's tool list
-         *     is only built once at startup (main.py's lifespan), so a changed or
-         *     newly-added MCP server needs an app restart before the agent can use
-         *     it.
          */
         post: operations["update_settings_settings_post"];
         delete?: never;
@@ -574,7 +619,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/debug/lmstudio-models": {
+    "/settings/models": {
         parameters: {
             query?: never;
             header?: never;
@@ -590,247 +635,9 @@ export interface paths {
          *     Empty models list (management_configured: false) if
          *     LMSTUDIO_MANAGEMENT_URL isn't set.
          */
-        get: operations["get_lmstudio_models_debug_lmstudio_models_get"];
+        get: operations["get_lmstudio_models_settings_models_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/morning": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Morning Now
-         * @description Fires the morning day-ahead message now (a real Gotify push).
-         */
-        post: operations["trigger_morning_now_debug_morning_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/evening": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Evening Now
-         * @description Fires the evening message now: a real push, the daily commentary file
-         *     when that setting is on, and the nightly thread/keyword sweep.
-         */
-        post: operations["trigger_evening_now_debug_evening_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/weekly-review": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Weekly Review Now
-         * @description Writes this week's review to Reviews/Weekly/ now and pushes it.
-         */
-        post: operations["trigger_weekly_review_now_debug_weekly_review_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/monthly-review": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Monthly Review Now
-         * @description Writes the monthly review (month per monthly_review_timing) to Reviews/Monthly/ now and pushes it.
-         */
-        post: operations["trigger_monthly_review_now_debug_monthly_review_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/email": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Test Email
-         * @description Sends a one-off test email to the email_to setting — confirms the SMTP_* env vars work.
-         */
-        post: operations["trigger_test_email_debug_email_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/reminders/fire/{reminder_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Reminder Now
-         * @description Manually fires a specific pending reminder immediately, without waiting
-         *     for its scheduled time — useful for testing delivery without sitting
-         *     around for the real due time.
-         */
-        post: operations["trigger_reminder_now_debug_reminders_fire__reminder_id__post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/calendar-sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Calendar Sync Now
-         * @description Manually runs a calendar reminder sync pass immediately, without
-         *     waiting for the calendar_sync_interval_minutes schedule — useful for
-         *     testing that a manually added/changed/removed calendar event (with a
-         *     native alarm set) picks up correctly.
-         */
-        post: operations["trigger_calendar_sync_now_debug_calendar_sync_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/bedtime": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Bedtime Reminder Now
-         * @description Manually fires the bedtime reminder immediately, without waiting for
-         *     its scheduled time — sends a real Gotify push on every call.
-         */
-        post: operations["trigger_bedtime_reminder_now_debug_bedtime_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/checkin": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Checkin Now
-         * @description Manually creates and immediately fires a test mental-health check-in,
-         *     bypassing the day's 3-5 target and waking-hours window — runs the
-         *     exact same create/schedule/fire path a real check-in takes (real DB
-         *     row, real thread, real Gotify push).
-         */
-        post: operations["trigger_checkin_now_debug_checkin_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/notify": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Test Notification
-         * @description Sends a one-off test Gotify push — useful for confirming
-         *     GOTIFY_URL/GOTIFY_TOKEN are configured correctly without triggering
-         *     a real job.
-         */
-        post: operations["trigger_test_notification_debug_notify_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/reminder": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Trigger Test Reminder
-         * @description Creates a real pending reminder due `delay_seconds` from now (default
-         *     10s) and schedules it on the shared scheduler — exercises the full
-         *     ad-hoc reminder pipeline (store -> scheduler -> fire_reminder ->
-         *     Gotify) end to end, unlike /debug/reminders/fire/{id} which needs an
-         *     existing reminder id. alert_sound_id optionally pins which alert sound
-         *     the device should play (delivered via /device/sync) instead of its
-         *     default random pick.
-         */
-        post: operations["trigger_test_reminder_debug_reminder_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -887,142 +694,6 @@ export interface paths {
         patch: operations["update_reminder_route_reminders__reminder_id__patch"];
         trace?: never;
     };
-    "/debug/device-sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Preview Device Sync
-         * @description Returns the exact payload POST /device/sync would send the ESP32-S3,
-         *     without recording any telemetry — lets the payload shape be checked
-         *     against firmware expectations without needing real hardware.
-         */
-        get: operations["preview_device_sync_debug_device_sync_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/device-state": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Device State
-         * @description Last telemetry the ESP32-S3 reported on its most recent POST
-         *     /device/sync call — last sync time, battery, wake reason, firmware
-         *     version. Empty dict if the device hasn't synced yet.
-         */
-        get: operations["get_device_state_debug_device_state_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/llm-provider": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Llm Provider
-         * @description Model and base_url get_chat_llm() builds right now. No credentials included.
-         */
-        get: operations["get_llm_provider_debug_llm_provider_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/threads": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Debug List Threads
-         * @description Every thread_id that has ever run a turn through the graph, straight
-         *     from memory.db's checkpoint table — unlike GET /threads (which only
-         *     lists currently-addressable threads and is swept nightly), this
-         *     includes threads from before today's sweep or a past restart. Backs
-         *     the thread-debug dashboard page's thread picker.
-         */
-        get: operations["debug_list_threads_debug_threads_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/thread/{thread_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Debug Thread
-         * @description Full, unfiltered per-thread trace for the thread-debug dashboard page:
-         *     the opening message, every turn including tool calls and their
-         *     results (GET /threads/{id}/messages filters these out for chat
-         *     rendering — this doesn't).
-         *     Note: there's no reasoning trace here — the model never emits
-         *     reasoning separate from tool calls or its final reply, so that part
-         *     isn't satisfiable without a reasoning-capable model swap.
-         */
-        get: operations["debug_thread_debug_thread__thread_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/debug/writer-log": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Debug Writer Log
-         * @description Newest-first log of every split-model decision (agent/writer.py): per
-         *     final reply or long note argument, whether the tool model's draft was
-         *     kept or the writer model's text used, why, both texts, and latency.
-         */
-        get: operations["debug_writer_log_debug_writer_log_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/device/sync": {
         parameters: {
             query?: never;
@@ -1075,31 +746,6 @@ export interface paths {
          *     every wake.
          */
         post: operations["device_error_device_error_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/device/errors": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Device Errors
-         * @description History of device-reported errors (POST /device/error above), most
-         *     recent first, for the dashboard's Errors page. Includes suppressed
-         *     occurrences too (deduped by notify.notify_device_error's per-
-         *     error_type cooldown), not just ones that actually triggered a Gotify
-         *     alert — so a repeatedly-firing condition is visible even while the
-         *     notification channel itself is being throttled.
-         */
-        get: operations["list_device_errors_device_errors_get"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1254,8 +900,6 @@ export interface components {
             reply: string;
             /** Thread Id */
             thread_id: string;
-            /** Keyword */
-            keyword: string;
         };
         /** Body_receive_checkin_voice_checkin__checkin_id__voice_post */
         Body_receive_checkin_voice_checkin__checkin_id__voice_post: {
@@ -1330,6 +974,8 @@ export interface components {
             text: string;
             /** Done */
             done: boolean;
+            /** Due */
+            due?: string | null;
             /** Source */
             source?: string | null;
             /** Via */
@@ -1351,6 +997,8 @@ export interface components {
         CaptureCreate: {
             /** Text */
             text: string;
+            /** Due */
+            due?: string | null;
         };
         /** CaptureDay */
         CaptureDay: {
@@ -1365,6 +1013,8 @@ export interface components {
             text?: string | null;
             /** Done */
             done?: boolean | null;
+            /** Due */
+            due?: string | null;
         };
         /** CapturesResponse */
         CapturesResponse: {
@@ -1373,34 +1023,10 @@ export interface components {
             /** Unticked */
             unticked: number;
         };
-        /** CheckinRecord */
-        CheckinRecord: {
-            /** Id */
-            id: string;
-            /** Category */
-            category: string;
-            /** Prompt Text */
-            prompt_text: string;
-            /** Status */
-            status: string;
-            /** Scheduled At */
-            scheduled_at: number;
-            /** Fired At */
-            fired_at: number | null;
-            /** Resolved At */
-            resolved_at: number | null;
-            /** Answer */
-            answer: string | null;
-        };
         /** CheckinReplyRequest */
         CheckinReplyRequest: {
             /** Text */
             text: string;
-        };
-        /** CheckinsTodayResponse */
-        CheckinsTodayResponse: {
-            /** Checkins */
-            checkins: components["schemas"]["CheckinRecord"][];
         };
         /** DayPlanRun */
         DayPlanRun: {
@@ -1427,18 +1053,6 @@ export interface components {
         DayPlanRunResponse: {
             /** Reply */
             reply: string;
-        };
-        /** DebugThreadEntry */
-        DebugThreadEntry: {
-            /** Thread Id */
-            thread_id: string;
-            /** Latest Checkpoint Id */
-            latest_checkpoint_id: string;
-        };
-        /** DebugThreadsResponse */
-        DebugThreadsResponse: {
-            /** Threads */
-            threads: components["schemas"]["DebugThreadEntry"][];
         };
         /** DeviceError */
         DeviceError: {
@@ -1488,10 +1102,22 @@ export interface components {
             /** Free Internal Heap Bytes */
             free_internal_heap_bytes?: number | null;
         };
-        /** DeviceErrorsResponse */
-        DeviceErrorsResponse: {
-            /** Errors */
-            errors: components["schemas"]["DeviceError"][];
+        /** DeviceState */
+        DeviceState: {
+            /** Battery Mv */
+            battery_mv: number | null;
+            /** Wake Reason */
+            wake_reason: string | null;
+            /** Firmware Version */
+            firmware_version: string | null;
+            /** Rssi Dbm */
+            rssi_dbm: number | null;
+            /** Time Awake Ms */
+            time_awake_ms: number | null;
+            /** Reset Reason */
+            reset_reason: string | null;
+            /** Last Synced At */
+            last_synced_at: number;
         };
         /** DeviceTelemetry */
         DeviceTelemetry: {
@@ -1522,12 +1148,19 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** LlmProviderResponse */
-        LlmProviderResponse: {
-            /** Model */
-            model: string | null;
-            /** Base Url */
-            base_url: string | null;
+        /** JobInfo */
+        JobInfo: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+        };
+        /** JobRunResponse */
+        JobRunResponse: {
+            /** Status */
+            status: string;
         };
         /** LmStudioModel */
         LmStudioModel: {
@@ -1556,8 +1189,6 @@ export interface components {
         NewThreadResponse: {
             /** Thread Id */
             thread_id: string;
-            /** Keyword */
-            keyword: string;
         };
         /** ReflectionHistoryItem */
         ReflectionHistoryItem: {
@@ -1676,8 +1307,6 @@ export interface components {
             gotify_url: string;
             /** Gotify Token Set */
             gotify_token_set: boolean;
-            /** Mcp Servers */
-            mcp_servers: string;
             /** Max History Tokens */
             max_history_tokens: number;
             /** Planning Template Note Id */
@@ -1731,8 +1360,6 @@ export interface components {
             gotify_url?: string | null;
             /** Gotify Token */
             gotify_token?: string | null;
-            /** Mcp Servers */
-            mcp_servers?: string | null;
             /** Max History Tokens */
             max_history_tokens?: number | null;
             /** Planning Template Note Id */
@@ -1811,15 +1438,6 @@ export interface components {
             estimated_tokens: number;
             /** Budget Tokens */
             budget_tokens: number;
-        };
-        /** ThreadSummary */
-        ThreadSummary: {
-            /** Thread Id */
-            thread_id: string;
-            /** Keyword */
-            keyword: string;
-            /** Last Activity */
-            last_activity: number;
         };
         /** TodayCheckin */
         TodayCheckin: {
@@ -1902,6 +1520,33 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** WriterLogEntry */
+        WriterLogEntry: {
+            /** Thread Id */
+            thread_id: string | null;
+            /** Ts */
+            ts: number;
+            /** Kind */
+            kind: string;
+            /** Mode */
+            mode: string | null;
+            /** Route */
+            route: string;
+            /** Reason */
+            reason: string;
+            /** Tools */
+            tools: string[];
+            /** Model */
+            model: string | null;
+            /** Draft */
+            draft: string | null;
+            /** Final */
+            final: string | null;
+            /** Latency Ms */
+            latency_ms: number | null;
+            /** Error */
+            error: string | null;
         };
     };
     responses: never;
@@ -2806,6 +2451,167 @@ export interface operations {
             };
         };
     };
+    list_jobs_admin_jobs_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobInfo"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_job_admin_jobs__job_id__post: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_device_state_admin_device_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceState"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_device_errors_admin_device_errors_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceError"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_writer_log_admin_writer_log_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WriterLogEntry"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     login_login_post: {
         parameters: {
             query?: never;
@@ -2881,37 +2687,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AssistantResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_threads_threads_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ThreadSummary"][];
                 };
             };
             /** @description Validation Error */
@@ -3055,37 +2830,6 @@ export interface operations {
             };
         };
     };
-    todays_checkins_checkins_today_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CheckinsTodayResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     health_health_get: {
         parameters: {
             query?: never;
@@ -3172,7 +2916,7 @@ export interface operations {
             };
         };
     };
-    get_lmstudio_models_debug_lmstudio_models_get: {
+    get_lmstudio_models_settings_models_get: {
         parameters: {
             query?: never;
             header?: {
@@ -3190,352 +2934,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LmStudioModelsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_morning_now_debug_morning_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_evening_now_debug_evening_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_weekly_review_now_debug_weekly_review_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_monthly_review_now_debug_monthly_review_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_test_email_debug_email_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_reminder_now_debug_reminders_fire__reminder_id__post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path: {
-                reminder_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_calendar_sync_now_debug_calendar_sync_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_bedtime_reminder_now_debug_bedtime_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_checkin_now_debug_checkin_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_test_notification_debug_notify_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    trigger_test_reminder_debug_reminder_post: {
-        parameters: {
-            query?: {
-                delay_seconds?: number;
-                alert_sound_id?: string | null;
-            };
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -3650,197 +3048,6 @@ export interface operations {
             };
         };
     };
-    preview_device_sync_debug_device_sync_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_device_state_debug_device_state_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_llm_provider_debug_llm_provider_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["LlmProviderResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    debug_list_threads_debug_threads_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DebugThreadsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    debug_thread_debug_thread__thread_id__get: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path: {
-                thread_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    debug_writer_log_debug_writer_log_get: {
-        parameters: {
-            query?: {
-                thread_id?: string | null;
-                limit?: number;
-            };
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     device_sync_device_sync_post: {
         parameters: {
             query?: never;
@@ -3898,37 +3105,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_device_errors_device_errors_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                auth?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeviceErrorsResponse"];
                 };
             };
             /** @description Validation Error */

@@ -11,7 +11,6 @@ export interface ChatMessage {
 interface SendTextResult {
   reply: string
   thread_id: string
-  keyword: string
 }
 
 export interface ThreadSize {
@@ -22,30 +21,16 @@ export interface ThreadSize {
 
 interface UseChatOptions {
   threadId: string | null
-  oneShot?: boolean
+  // Shown before a conversation starts, not when an empty thread is opened.
   greeting?: string | null
-  // false (default, matches index.html's ChatWidget/"+ New Chat"): greeting
-  // only ever appears for the very first null-threadId render, never again
-  // once a real thread (even an empty new one) is selected — setThread()
-  // in the original class just clears, it doesn't re-show the greeting.
-  // true (matches profile.html, which reconstructs ChatWidget per mode
-  // toggle): greeting reappears any time the resolved history is empty,
-  // since it's contextual to whichever mode/thread is now active.
-  alwaysGreetIfEmpty?: boolean
-  onSendStart?: () => void
   onReply?: (data: SendTextResult) => void
 }
 
-// Ports static/js/chat.js's ChatWidget send/history logic. Local message
-// state (not a Query cache) mirrors the original class's direct DOM
-// mutation — one history fetch on thread switch, then optimistic
-// append/replace on send, no extra round-trip after replying.
+// Local message state, not a Query cache: one history fetch on thread switch,
+// then optimistic append/replace on send, with no refetch after replying.
 export function useChat({
   threadId,
-  oneShot = false,
   greeting = null,
-  alwaysGreetIfEmpty = false,
-  onSendStart,
   onReply,
 }: UseChatOptions) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -53,7 +38,7 @@ export function useChat({
   const [size, setSize] = useState<ThreadSize | null>(null)
   // The thread a send actually targets — starts as the threadId prop but
   // gets pinned to the real minted id after a null-threadId send's first
-  // reply, same as the original class mutating `this.threadId` in place.
+  // reply.
   const effectiveThreadId = useRef<string | null>(threadId)
 
   useEffect(() => {
@@ -76,13 +61,7 @@ export function useChat({
         // get_thread_messages), but the Pydantic model declares role as a
         // plain str, so narrow it here rather than widening ChatMessage.
         const history = (data?.messages ?? []) as ChatMessage[]
-        setMessages(
-          history.length > 0
-            ? history
-            : alwaysGreetIfEmpty && greeting
-              ? [{ role: 'assistant', content: greeting }]
-              : [],
-        )
+        setMessages(history)
       } finally {
         if (!cancelled) setIsLoadingHistory(false)
       }
@@ -105,7 +84,7 @@ export function useChat({
         body: {
           text,
           thread_id: effectiveThreadId.current,
-          one_shot: oneShot,
+          one_shot: false,
         },
       })
       if (error || !data) throw new Error('Send failed')
@@ -122,7 +101,6 @@ export function useChat({
       { role: 'user', content: trimmed },
       { role: 'assistant', content: '...', loading: true },
     ])
-    onSendStart?.()
 
     try {
       const data = await sendMutation.mutateAsync(trimmed)

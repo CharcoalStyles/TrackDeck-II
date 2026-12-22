@@ -15,17 +15,11 @@ import json
 import sqlite3
 import time
 
-DB_PATH = "data/writer_log.db"
-
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+from utils import db
 
 
 def init_db() -> None:
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS writer_log (
@@ -66,7 +60,7 @@ def log_writer(
     argument). route: "tool_model" (draft kept), "writer" (writer's text
     used), "template" (reply built in code from the tool result), or "fallback" (writer
     was tried but failed/invalid, draft kept)."""
-    with _connect() as conn:
+    with db.connect() as conn:
         conn.execute(
             "INSERT INTO writer_log "
             "(thread_id, ts, kind, mode, route, reason, tools_json, model, draft, final, latency_ms, error) "
@@ -97,7 +91,7 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
 
 def get_writer_log(thread_id: str | None = None, limit: int = 100) -> list[dict]:
     """Newest first. All threads when thread_id is None."""
-    with _connect() as conn:
+    with db.connect() as conn:
         if thread_id:
             rows = conn.execute(
                 "SELECT * FROM writer_log WHERE thread_id = ? ORDER BY id DESC LIMIT ?",
