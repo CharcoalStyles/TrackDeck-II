@@ -453,6 +453,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/firmware": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Firmware */
+        get: operations["get_firmware_admin_firmware_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/firmware/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Firmware Settings */
+        put: operations["save_firmware_settings_admin_firmware_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/firmware/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Server
+         * @description Try the saved address and token the way the device will. A wrong token
+         *     is otherwise invisible: the device just never syncs. Advisory only, since
+         *     this server's view of the network isn't the device's.
+         */
+        post: operations["check_server_admin_firmware_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/firmware/parts/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Part */
+        get: operations["get_part_admin_firmware_parts__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/firmware/config.bin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Config
+         * @description The device's settings, ready to flash. Holds the wifi passwords.
+         */
+        get: operations["get_config_admin_firmware_config_bin_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/login": {
         parameters: {
             query?: never;
@@ -1134,6 +1227,42 @@ export interface components {
             /** Reset Reason */
             reset_reason?: string | null;
         };
+        /** FirmwareInfo */
+        FirmwareInfo: {
+            /** Version */
+            version: string | null;
+            /** Config Offset */
+            config_offset: number | null;
+            /** Parts */
+            parts: components["schemas"]["FirmwarePart"][];
+            /** Backend Url */
+            backend_url: string;
+            /** Custom Token Set */
+            custom_token_set: boolean;
+            /** Networks */
+            networks: components["schemas"]["FirmwareNetwork"][];
+        };
+        /** FirmwareNetwork */
+        FirmwareNetwork: {
+            /** Ssid */
+            ssid: string;
+        };
+        /** FirmwarePart */
+        FirmwarePart: {
+            /** Name */
+            name: string;
+            /** Offset */
+            offset: number;
+        };
+        /** FirmwareSettingsUpdate */
+        FirmwareSettingsUpdate: {
+            /** Backend Url */
+            backend_url: string;
+            /** Api Token */
+            api_token?: string | null;
+            /** Networks */
+            networks: components["schemas"]["NetworkUpdate"][];
+        };
         /** FixedBlockInput */
         FixedBlockInput: {
             /** Name */
@@ -1184,6 +1313,13 @@ export interface components {
         LoginRequest: {
             /** Password */
             password: string;
+        };
+        /** NetworkUpdate */
+        NetworkUpdate: {
+            /** Ssid */
+            ssid: string;
+            /** Password */
+            password?: string | null;
         };
         /** NewThreadResponse */
         NewThreadResponse: {
@@ -1264,6 +1400,13 @@ export interface components {
         RemindersResponse: {
             /** Reminders */
             reminders: components["schemas"]["Reminder"][];
+        };
+        /** ServerCheck */
+        ServerCheck: {
+            /** Ok */
+            ok: boolean;
+            /** Message */
+            message: string;
         };
         /** SettingsResponse */
         SettingsResponse: {
@@ -2600,6 +2743,163 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["WriterLogEntry"][];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_firmware_admin_firmware_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirmwareInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_firmware_settings_admin_firmware_settings_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FirmwareSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirmwareInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_server_admin_firmware_check_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerCheck"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_part_admin_firmware_parts__name__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_config_admin_firmware_config_bin_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

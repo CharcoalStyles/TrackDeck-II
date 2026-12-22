@@ -48,3 +48,19 @@ jobs:
           cp main/secrets.h.example main/secrets.h
           idf.py set-target esp32s3
           idf.py build
+
+  # The whole image, including the secrets-free firmware the dashboard flashes.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t trackdeck .
+      - name: Check the firmware is served from the image
+        run: |
+          docker run --rm trackdeck cat firmware/manifest.json
+          docker run --rm trackdeck uv run --no-sync python -c "
+          from utils import firmware
+          m = firmware.load_manifest()
+          assert len(m.parts) == 3, m
+          assert all(firmware.part_path(p.name).stat().st_size for p in m.parts)
+          "

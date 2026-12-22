@@ -28,6 +28,7 @@
 #include <esp_heap_caps.h>
 #include <esp_attr.h>
 #include <nvs_flash.h>
+#include <esp_partition.h>
 #include <esp_netif.h>
 #include <esp_event.h>
 #include <esp_wifi.h>
@@ -55,7 +56,14 @@
 #include "tz_apply.h"
 #include "sync_backoff.h"
 
+#include "device_config.h"
+
+// Optional: a build with main/secrets.h uses it and ignores the config
+// partition. The dashboard's builds never have one (see load_device_config()).
+#if __has_include("secrets.h")
 #include "secrets.h"
+#define HAVE_COMPILED_SECRETS 1
+#endif
 
 static const char *TAG = "bringup";
 
@@ -89,11 +97,39 @@ static const char *TAG = "bringup";
 // every commit that changes main/ or components/ source, in the same
 // commit as the change itself -- this is the single point of truth for
 // both /device/sync and /device/error, so bumping here covers both.
-#define FIRMWARE_VERSION "0.7.0-lean"
+#define FIRMWARE_VERSION "0.8.0-web-flash"
 
 static EventGroupHandle_t s_wifi_event_group;
 static int s_wifi_retry_count = 0;
 static int64_t s_boot_time_us;
+
+// Filled once per boot by load_device_config(). All empty when the device was
+// flashed without settings: wifi_connect() then fails like any other outage.
+static device_config_t s_config;
+
+static void load_device_config(void) {
+#ifdef HAVE_COMPILED_SECRETS
+    strlcpy(s_config.backend_url, BACKEND_BASE_URL, sizeof(s_config.backend_url));
+    strlcpy(s_config.api_token, API_TOKEN, sizeof(s_config.api_token));
+    for (size_t i = 0; i < WIFI_NETWORKS_COUNT && i < DEVICE_CONFIG_MAX_NETWORKS; i++) {
+        strlcpy(s_config.networks[i].ssid, WIFI_NETWORKS[i].ssid, sizeof(s_config.networks[i].ssid));
+        strlcpy(s_config.networks[i].password, WIFI_NETWORKS[i].password, sizeof(s_config.networks[i].password));
+        s_config.network_count++;
+    }
+    ESP_LOGI(TAG, "config: compiled in from secrets.h");
+#else
+    static uint8_t raw[DEVICE_CONFIG_MAX_SIZE];
+    const esp_partition_t *partition =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "config");
+    if (!partition || esp_partition_read(partition, 0, raw, sizeof(raw)) != ESP_OK) {
+        ESP_LOGE(TAG, "config: partition missing or unreadable");
+    } else if (!device_config_parse(raw, sizeof(raw), &s_config)) {
+        ESP_LOGE(TAG, "config: nothing valid saved -- flash from the dashboard's Admin page");
+    } else {
+        ESP_LOGI(TAG, "config: %u wifi network(s), backend %s", (unsigned)s_config.network_count, s_config.backend_url);
+    }
+#endif
+}
 
 // ---------------------------------------------------------------------
 // Persistent across deep sleep (RTC slow memory) -- reset to these
@@ -226,8 +262,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
     // blind as soon as the driver starts.
 }
 
-// Active-scans for all visible APs, then matches against the compiled-in
-// WIFI_NETWORKS[] list (secrets.h) -- picks the strongest-RSSI match
+// Active-scans for all visible APs, then matches against the configured
+// networks (s_config) -- picks the strongest-RSSI match
 // rather than trying each known network serially. A serial try-then-wait
 // approach would multiply worst-case wake time (each failed attempt costs
 // up to the full connect timeout below) against the time_awake_ms
@@ -260,8 +296,8 @@ static bool wifi_scan_and_select(char *out_ssid, size_t out_ssid_len, char *out_
     int best_known_index = -1;
     int8_t best_rssi = INT8_MIN;
     for (int i = 0; i < (int)ap_count; i++) {
-        for (size_t k = 0; k < WIFI_NETWORKS_COUNT; k++) {
-            if (strcmp((const char *)ap_records[i].ssid, WIFI_NETWORKS[k].ssid) == 0 &&
+        for (size_t k = 0; k < s_config.network_count; k++) {
+            if (strcmp((const char *)ap_records[i].ssid, s_config.networks[k].ssid) == 0 &&
                 (best_known_index < 0 || ap_records[i].rssi > best_rssi)) {
                 best_known_index = (int)k;
                 best_rssi = ap_records[i].rssi;
@@ -271,9 +307,9 @@ static bool wifi_scan_and_select(char *out_ssid, size_t out_ssid_len, char *out_
 
     bool found = (best_known_index >= 0);
     if (found) {
-        strncpy(out_ssid, WIFI_NETWORKS[best_known_index].ssid, out_ssid_len - 1);
+        strncpy(out_ssid, s_config.networks[best_known_index].ssid, out_ssid_len - 1);
         out_ssid[out_ssid_len - 1] = '\0';
-        strncpy(out_password, WIFI_NETWORKS[best_known_index].password, out_password_len - 1);
+        strncpy(out_password, s_config.networks[best_known_index].password, out_password_len - 1);
         out_password[out_password_len - 1] = '\0';
         ESP_LOGI(TAG, "wifi scan: selected known SSID \"%s\" (rssi %d, %u APs seen)",
                  out_ssid, best_rssi, (unsigned)ap_count);
@@ -310,9 +346,12 @@ static bool wifi_connect(void) {
         // Fall back to the first configured network, blind -- covers the
         // hidden-SSID case (scan results won't list it by name) at the
         // cost of one full connect-timeout if it's actually unreachable.
-        // WIFI_NETWORKS_COUNT is required to be >= 1 (see secrets.h).
-        strncpy(selected_ssid, WIFI_NETWORKS[0].ssid, sizeof(selected_ssid) - 1);
-        strncpy(selected_password, WIFI_NETWORKS[0].password, sizeof(selected_password) - 1);
+        if (s_config.network_count == 0) {
+            ESP_LOGE(TAG, "wifi: no networks configured");
+            return false;
+        }
+        strncpy(selected_ssid, s_config.networks[0].ssid, sizeof(selected_ssid) - 1);
+        strncpy(selected_password, s_config.networks[0].password, sizeof(selected_password) - 1);
         ESP_LOGW(TAG, "wifi: falling back to first known network \"%s\" blind (unseen in scan / hidden SSID)", selected_ssid);
     }
 
@@ -407,7 +446,7 @@ static bool http_post(const char *url, const char *body,
     }
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
-    esp_http_client_set_header(client, "auth", API_TOKEN);
+    esp_http_client_set_header(client, "auth", s_config.api_token);
     if (body) {
         esp_http_client_set_header(client, "Content-Type", "application/json");
         esp_http_client_set_post_field(client, body, strlen(body));
@@ -460,7 +499,7 @@ static bool send_device_error(const char *error_type, const char *message, const
     char *body = cJSON_PrintUnformatted(root);
 
     char url[256];
-    snprintf(url, sizeof(url), "%s/device/error", BACKEND_BASE_URL);
+    snprintf(url, sizeof(url), "%s/device/error", s_config.backend_url);
 
     int status = -1;
     bool ok = http_post(url, body, nullptr, nullptr, &status);
@@ -529,7 +568,7 @@ static bool device_sync_attempt(const char *request_body, http_response_buf_t *r
     resp->data[0] = '\0';
 
     char url[256];
-    snprintf(url, sizeof(url), "%s/device/sync", BACKEND_BASE_URL);
+    snprintf(url, sizeof(url), "%s/device/sync", s_config.backend_url);
 
     bool ok = http_post(url, request_body, http_event_handler, resp, out_status);
     if (ok && resp->truncated) {
@@ -1828,7 +1867,7 @@ static bool upload_voice_note_from_file(const char *mono_pcm_path, uint32_t mono
     snprintf(content_type_header, sizeof(content_type_header), "multipart/form-data; boundary=%s", VOICE_MULTIPART_BOUNDARY);
 
     char url[256];
-    snprintf(url, sizeof(url), "%s/voice", BACKEND_BASE_URL);
+    snprintf(url, sizeof(url), "%s/voice", s_config.backend_url);
 
     esp_http_client_config_t config = {};
     config.url = url;
@@ -1853,7 +1892,7 @@ static bool upload_voice_note_from_file(const char *mono_pcm_path, uint32_t mono
     }
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
-    esp_http_client_set_header(client, "auth", API_TOKEN);
+    esp_http_client_set_header(client, "auth", s_config.api_token);
     esp_http_client_set_header(client, "Content-Type", content_type_header);
 
     esp_err_t err = esp_http_client_open(client, (int)parts.content_length);
@@ -2012,7 +2051,7 @@ static void hex_encode(const uint8_t *data, size_t len, char *out_hex) {
 // partial file at the final path.
 static bool download_alert_sound_file(const sync_alert_sound_t *sound) {
     char url[256];
-    snprintf(url, sizeof(url), "%s%s", BACKEND_BASE_URL, sound->url);
+    snprintf(url, sizeof(url), "%s%s", s_config.backend_url, sound->url);
 
     char part_path[96], final_path[96];
     snprintf(part_path, sizeof(part_path), "%s/%s.wav.part", ALERT_SOUND_DIR, sound->id);
@@ -2025,7 +2064,7 @@ static bool download_alert_sound_file(const sync_alert_sound_t *sound) {
     config.crt_bundle_attach = esp_crt_bundle_attach;
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
-    esp_http_client_set_header(client, "auth", API_TOKEN);
+    esp_http_client_set_header(client, "auth", s_config.api_token);
 
     if (esp_http_client_open(client, 0) != ESP_OK) {
         esp_http_client_cleanup(client);
@@ -2226,7 +2265,7 @@ static void reconcile_alert_sound_library(const sync_snapshot_t *snap) {
 // not accept this device's auth token at all.
 static bool skip_checkin(const char *checkin_id) {
     char url[256];
-    snprintf(url, sizeof(url), "%s/device/checkin/%s/skip", BACKEND_BASE_URL, checkin_id);
+    snprintf(url, sizeof(url), "%s/device/checkin/%s/skip", s_config.backend_url, checkin_id);
 
     int status = -1;
     bool ok = http_post(url, nullptr, nullptr, nullptr, &status);
@@ -2570,6 +2609,8 @@ extern "C" void app_main(void) {
         nvs_err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(nvs_err);
+
+    load_device_config();
 
     vTaskDelay(pdMS_TO_TICKS(100));
 

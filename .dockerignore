@@ -21,7 +21,14 @@ backend/.venv/
 backend/data/
 backend/received_notes/
 backend/.env
-firmware/
+# The image's firmware is generic: main/secrets.h must stay out of it.
+firmware/main/secrets.h
+firmware/build/
+firmware/dist/
+firmware/managed_components/
+firmware/dependencies.lock
+firmware/sdkconfig
+firmware/sdkconfig.old
 __pycache__/
 **/__pycache__/
 *.py[cod]

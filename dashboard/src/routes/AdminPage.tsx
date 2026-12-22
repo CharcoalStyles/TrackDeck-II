@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { components } from '../api/schema'
 import Card from '../components/Card'
+import FirmwareCard from '../components/admin/FirmwareCard'
 
 type JobInfo = components['schemas']['JobInfo']
 type DeviceState = components['schemas']['DeviceState']
@@ -29,7 +30,10 @@ const joined = (parts: (string | null | false)[]) => parts.filter(Boolean).join(
 export default function AdminPage() {
   return (
     <div className="grid w-full grid-cols-1 content-start items-start gap-4 lg:grid-cols-2">
-      <JobsCard />
+      <div className="flex min-w-0 flex-col gap-4">
+        <JobsCard />
+        <FirmwareCard />
+      </div>
       <div className="flex min-w-0 flex-col gap-4">
         <DeviceCard />
         <ErrorsCard />

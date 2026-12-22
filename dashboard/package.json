@@ -13,6 +13,8 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.101.4",
+    "esptool-js": "^0.7.1",
+    "js-md5": "^0.11.0",
     "openapi-fetch": "^0.17.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
@@ -25,6 +27,7 @@
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
+    "@types/w3c-web-serial": "^1.0.9",
     "@vitejs/plugin-react": "^6.0.4",
     "jsdom": "^30.0.1",
     "openapi-typescript": "^7.13.0",

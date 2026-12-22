@@ -50,8 +50,12 @@ cd backend && uv run uvicorn main:app --reload
 cd dashboard && npm install && npm run dev
 ```
 
-Firmware: `cd firmware && cp main/secrets.h.example main/secrets.h` (fill it in), then
-`./build_flash.sh`. See [`firmware/README.md`](firmware/README.md).
+Firmware: flash the device from the dashboard's Admin page, over USB, in Chrome or Edge. The page
+must be open over HTTPS or on localhost, or the browser blocks USB. The Docker image builds the
+firmware itself (the first build downloads the ESP-IDF image, several GB; later builds reuse the
+result until `firmware/` changes). For local dev, run `./firmware/build_web.sh` first (needs
+Docker). Wi-Fi, server address and token are entered on that page, not compiled in. To work on the
+firmware with ESP-IDF directly, see [`firmware/README.md`](firmware/README.md).
 
 ## Tests
 
