@@ -14,8 +14,7 @@ system, vault watcher, digest-era items) was retired with v2; what remains is wh
 - **Rate limiting the check-in magic links.** `POST /checkin/{id}/skip`, `/reply` and `/voice` are
   gated only by UUID possession; rate limiting would guard against brute-forcing. `POST /login`
   already has a limiter (`auth.py`'s `check_login_rate_limit`).
-- **A backup strategy distinct from Syncthing.** Syncthing keeps devices in sync, which is not a
-  backup: a corrupted copy propagates everywhere. A periodic off-site copy of the vault, the event
-  log and the Radicale data would close that gap.
-- **A privacy pass on what flows through the vault.** Check-in answers are personal; consider
-  at-rest protection and confirm Syncthing's transport settings.
+- **Backups.** Nothing copies the data off the server. A periodic off-site copy of `data/app.db`
+  (taken with sqlite's `.backup`), the event log and the Radicale data would close that gap.
+- **A privacy pass on what is stored.** Check-in answers are personal; consider at-rest protection
+  for `data/app.db`.

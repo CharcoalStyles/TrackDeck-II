@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 import uuid
 from dataclasses import dataclass
@@ -250,7 +251,7 @@ async def run_agent(
         if fallback_capture:
             try:
                 reply = saved_reply(save_capture(text, source=source, via="fallback"))
-            except OSError as e:
+            except sqlite3.Error as e:
                 logger.error("Fallback capture failed: %s", e)
                 notify_error("Could not save a voice capture", e)
         log_event(

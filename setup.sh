@@ -17,12 +17,12 @@
 #      file TYPE (file vs directory) — docker-compose bind-mounts each of
 #      these, and if one doesn't exist on the host yet, Docker creates it
 #      as the wrong type (usually a directory) and the app fails to open it
-#   3. Creates the vault/syncthing-config/radicale/received_notes
-#      directories that must exist as this user *before* `docker compose
+#   3. Creates the radicale/received_notes directories that must exist as
+#      this user *before* `docker compose
 #      up`, or Docker auto-creates them as root and the containers can't
 #      write to them
-#   4. Sets PUID/PGID in .env.docker to this user, so the assistant and
-#      syncthing containers run as (and write files as) you instead of root
+#   4. Sets PUID/PGID in .env.docker to this user, so the assistant
+#      container runs as (and writes files as) you instead of root
 #   5. Warns if anything under ./data or ./received_notes is owned by
 #      someone else — expected if this project ran the assistant
 #      container as root before it switched to PUID/PGID (see step 4)
@@ -43,8 +43,7 @@ echo "== 1. .env / .env.docker =="
 
 setup_env_file() {
     local target="$1"
-    local vault_path="$2"   # ./data/vault for local dev, /app/vault inside the container
-    local caldav_host="$3"  # localhost for local dev (published port), caldav inside the Compose network
+    local caldav_host="$2"  # localhost for local dev (published port), caldav inside the Compose network
 
     if [[ -f "$target" ]]; then
         echo "  OK: $target already exists — leaving it untouched."
@@ -62,7 +61,6 @@ setup_env_file() {
         -e "s|^API_TOKEN=.*|API_TOKEN=$(random_secret)|" \
         -e "s|^DASHBOARD_PASSWORD=.*|DASHBOARD_PASSWORD=$(random_secret)|" \
         -e "s|^SESSION_SECRET_KEY=.*|SESSION_SECRET_KEY=$(random_secret)|" \
-        -e "s|^VAULT_PATH=.*|VAULT_PATH=${vault_path}|" \
         -e "s|^CALDAV_URL=http://caldav:|CALDAV_URL=http://${caldav_host}:|" \
         "$target"
     rm -f "${target}.bak"
@@ -71,8 +69,8 @@ setup_env_file() {
     echo "  Fill in CalDAV/Gotify/SMTP values yourself if/when you need those features."
 }
 
-setup_env_file ".env" "./data/vault" "localhost"
-setup_env_file ".env.docker" "/app/vault" "caldav"
+setup_env_file ".env" "localhost"
+setup_env_file ".env.docker" "caldav"
 
 echo
 echo "== 2. app.db / memory.db (docker-compose bind mounts) =="
@@ -131,11 +129,10 @@ else
 fi
 
 echo
-echo "== 3. vault / syncthing-config / radicale / received_notes directories =="
+echo "== 3. radicale / received_notes directories =="
 echo "      (must exist before 'docker compose up', or Docker auto-creates"
 echo "      them as root on first run and the containers can't write to them)"
-for dir in "${DATA_DIR}/vault" "${DATA_DIR}/syncthing-config" \
-           "${DATA_DIR}/radicale/config" "${DATA_DIR}/radicale/data" \
+for dir in "${DATA_DIR}/radicale/config" "${DATA_DIR}/radicale/data" \
            "./received_notes"; do
     if [[ -d "$dir" ]]; then
         echo "  OK: $dir already exists."
@@ -146,7 +143,7 @@ for dir in "${DATA_DIR}/vault" "${DATA_DIR}/syncthing-config" \
 done
 
 echo
-echo "== 4. PUID/PGID (docker-compose.yml's assistant + syncthing services) =="
+echo "== 4. PUID/PGID (docker-compose.yml's assistant service) =="
 ENV_DOCKER=".env.docker"
 HOST_UID="$(id -u)"
 HOST_GID="$(id -g)"

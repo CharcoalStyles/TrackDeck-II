@@ -2,7 +2,7 @@
 utils/checkins_store.py
 -------------------------
 sqlite3-backed persistence for mental-health check-in prompts
-(jobs/checkin.py, jobs/day_start.py). Separate from the reminders table: that
+(jobs/checkin.py, jobs/day_start.py) and the answers to them. Separate from the reminders table: that
 one is purpose-built for single-fire, dedup-by-event_uid reminders and
 doesn't fit a recurring, stateful check-in with retry/cooldown semantics.
 
@@ -31,10 +31,14 @@ def init_db() -> None:
                 status TEXT NOT NULL DEFAULT 'pending',
                 resolved_at INTEGER,
                 retry_of TEXT REFERENCES checkins(id),
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                answer TEXT
             )
             """
         )
+        # Databases created before answers were kept here lack the column.
+        if "answer" not in {row["name"] for row in conn.execute("PRAGMA table_info(checkins)")}:
+            conn.execute("ALTER TABLE checkins ADD COLUMN answer TEXT")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS day_plans (
@@ -67,11 +71,11 @@ def mark_fired(checkin_id: str, fired_at: int) -> None:
         conn.execute("UPDATE checkins SET fired_at = ? WHERE id = ?", (fired_at, checkin_id))
 
 
-def mark_resolved(checkin_id: str, status: str, resolved_at: int) -> None:
+def mark_resolved(checkin_id: str, status: str, resolved_at: int, answer: Optional[str] = None) -> None:
     with db.connect() as conn:
         conn.execute(
-            "UPDATE checkins SET status = ?, resolved_at = ? WHERE id = ?",
-            (status, resolved_at, checkin_id),
+            "UPDATE checkins SET status = ?, resolved_at = ?, answer = ? WHERE id = ?",
+            (status, resolved_at, answer, checkin_id),
         )
 
 
@@ -79,6 +83,19 @@ def get_checkin(checkin_id: str) -> Optional[dict]:
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM checkins WHERE id = ?", (checkin_id,)).fetchone()
         return dict(row) if row else None
+
+
+def list_answered(start_epoch: int = 0, end_epoch: Optional[int] = None) -> list[dict]:
+    """Answered check-ins that fired in [start_epoch, end_epoch), oldest
+    first: id, fired_at, prompt_text, answer. No end means up to now."""
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT id, fired_at, prompt_text, answer FROM checkins "
+            "WHERE status = 'answered' AND answer IS NOT NULL AND fired_at >= ? "
+            "AND (? IS NULL OR fired_at < ?) ORDER BY fired_at, rowid",
+            (start_epoch, end_epoch, end_epoch),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
 
 def list_pending_unfired() -> list[dict]:

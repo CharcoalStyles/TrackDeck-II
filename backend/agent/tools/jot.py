@@ -1,20 +1,21 @@
 """
 agent/tools/jot.py
 --------------------
-jot_note: save what the user just said as a line in today's Daily Notes
-capture list. Takes no arguments on purpose — the app stores the user's raw
+jot_note: save what the user just said as a line in today's capture
+list. Takes no arguments on purpose — the app stores the user's raw
 message (handed over through the run config), so a small tool model can't
 paraphrase, truncate or invent the text; its only job is to choose this tool.
 """
 from __future__ import annotations
 
+import sqlite3
 from datetime import date, datetime
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
 from agent.settings import settings
-from utils import daily_notes, due_dates, event_log
+from utils import captures_store, due_dates, event_log
 
 
 def save_capture(text: str, source: str, via: str, due: str | None = None) -> dict:
@@ -26,7 +27,7 @@ def save_capture(text: str, source: str, via: str, due: str | None = None) -> di
     if not due:
         found = due_dates.find_due(text, now.date())
         due = found.isoformat() if found else None
-    capture_id = daily_notes.append_capture(now, text, due)
+    capture_id = captures_store.append_capture(now, text, due)
     flat = " ".join(text.split())
     event_log.log_event(
         "capture", capture_id=capture_id, source=source, via=via, text=flat, due=due,
@@ -57,6 +58,6 @@ def jot_note(config: RunnableConfig) -> str:
         return "Error: there was no message to save."
     try:
         capture = save_capture(text, source=str(cfg.get("source") or "unknown"), via="tool")
-    except OSError as e:
+    except sqlite3.Error as e:
         return f"Error: could not save the note ({e})."
     return saved_reply(capture)

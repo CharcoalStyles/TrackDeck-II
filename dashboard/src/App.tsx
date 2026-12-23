@@ -7,6 +7,7 @@ import ChatPage from './routes/ChatPage'
 import SettingsPage from './routes/SettingsPage'
 import RemindersPage from './routes/RemindersPage'
 import DayPlanningPage from './routes/DayPlanningPage'
+import HistoryPage from './routes/HistoryPage'
 import AdminPage from './routes/AdminPage'
 
 // Keeps ?date= so an old link still opens the right day.
@@ -23,6 +24,7 @@ export default function App() {
         <Route element={<AppShell />}>
           <Route path="/" element={<HomePage />} />
           <Route path="/chat" element={<ChatPage />} />
+          <Route path="/history" element={<HistoryPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/reminders" element={<RemindersPage />} />
           <Route path="/day-planning" element={<DayPlanningPage />} />

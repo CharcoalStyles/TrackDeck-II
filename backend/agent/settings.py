@@ -145,14 +145,6 @@ class Settings:
     # as default_location above.
     device_poll_interval_seconds: int = 300
 
-    # Vault note id to clone from when creating a new day's task-planning
-    # note (utils.vault.get_or_create_planning_note, agent/tools/planning.py)
-    # — point this at your own "Tasks & Time Estimates" template note.
-    # Blank means new planning notes start with just empty
-    # Tasks/Generated Schedule/End of Day Reflection headings. No env var,
-    # same reasoning as default_location above.
-    planning_template_note_id: str = ""
-
     # Which alert sound (utils/alert_sounds_store.py, id from GET
     # /alert-sounds) to pin on the auto-created reminders
     # generate_schedule_blocks schedules at every sprint/break boundary —
@@ -264,8 +256,6 @@ def apply_persisted(values: dict[str, str]) -> None:
         settings.device_poll_interval_seconds = int(values["device_poll_interval_seconds"])
     if "max_history_tokens" in values:
         settings.max_history_tokens = int(values["max_history_tokens"])
-    if "planning_template_note_id" in values:
-        settings.planning_template_note_id = values["planning_template_note_id"]
     if "chime_alert_sound_id" in values:
         settings.chime_alert_sound_id = values["chime_alert_sound_id"]
     if "email_to" in values:

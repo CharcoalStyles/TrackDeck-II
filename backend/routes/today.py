@@ -17,9 +17,9 @@ from pydantic import BaseModel
 
 import auth
 from agent.settings import settings
-from utils import checkin_log, reminders_store
+from utils import reminders_store
 from utils.caldav_client import get_events_in_range
-from utils.day_context import _ICS_FORMAT, _parse_ics
+from utils.day_context import _ICS_FORMAT, _parse_ics, checkin_answers
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -116,10 +116,10 @@ async def today(
     day_start = day.replace(hour=0, minute=0, second=0, microsecond=0)
     day_end = (day_start.replace(tzinfo=None) + timedelta(days=1)).replace(tzinfo=tz)
     date_str = f"{day:%Y-%m-%d}"
-    events, reminders, entries = await asyncio.gather(
+    events, reminders, checkins = await asyncio.gather(
         asyncio.to_thread(_events, day_start, day_end),
         asyncio.to_thread(_reminders, day_start, day_end),
-        asyncio.to_thread(checkin_log.read_entries, date_str),
+        asyncio.to_thread(checkin_answers, day.date()),
     )
     return {
         "date": date_str,
@@ -127,9 +127,5 @@ async def today(
         "is_today": date_str == f"{now:%Y-%m-%d}",
         "events": events,
         "reminders": reminders,
-        "checkins": [
-            {"time": e["time"], "prompt": e["prompt"], "answer": e["answer"]}
-            for e in entries
-            if e["answer"]
-        ],
+        "checkins": checkins,
     }

@@ -9,10 +9,10 @@ import tailwindcss from '@tailwindcss/vite'
 const API_PATHS = [
   'login', 'logout', 'health', 'text', 'voice', 'transcribe', 'threads', 'settings',
   'device', 'alert-sounds', 'checkin', 'reminders', 'reflection', 'today', 'captures',
-  'calendar-events', 'day-plans', 'task-library', 'admin',
+  'calendar-events', 'day-plans', 'task-library', 'history', 'admin',
 ]
 
-// A few of these paths (settings, reminders, admin) are
+// A few of these paths (settings, reminders, history, admin) are
 // *also* top-level SPA routes — GET /settings serves JSON to a fetch()
 // call, but a real browser navigation/refresh at /settings needs Vite's
 // own SPA shell instead, or the proxy would forward the page load to the

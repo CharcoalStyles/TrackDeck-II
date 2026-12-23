@@ -2,9 +2,9 @@
 utils/day_context.py
 ---------------------
 Plain-code context gathering for the scheduled messages and reviews
-(jobs/morning.py, jobs/evening.py, jobs/reviews.py). Reads the vault's
-Daily Notes / Check-ins / Reviews files, the event log, CalDAV, reminders
-and the weather by date range and returns text for the writer model. No
+(jobs/morning.py, jobs/evening.py, jobs/reviews.py). Reads the saved
+captures, check-in answers and reviews, the event log, CalDAV, reminders and
+the weather by date range and returns text for the writer model. No
 tools, no LLM — the model only ever sees what is handed to it here.
 
 Every renderer degrades to an empty string / "(none)" marker rather than
@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 
 from agent.settings import settings
-from utils import checkin_log, daily_notes, event_log, reviews
+from utils import captures_store, checkins_store, event_log, reviews
 
 logger = logging.getLogger(__name__)
 
@@ -40,18 +40,35 @@ def interactions_for(day: date) -> list[dict]:
     return event_log.events_between(start, start + timedelta(days=1), kind="interaction")
 
 
+def checkin_answers(day: date) -> list[dict]:
+    """The check-ins answered on one local day, oldest first: time ("HH:MM"),
+    prompt, answer."""
+    tz = settings.zoneinfo()
+    rows = checkins_store.list_answered(
+        int(_day_start(day).timestamp()), int(_day_start(day + timedelta(days=1)).timestamp())
+    )
+    return [
+        {
+            "time": f"{datetime.fromtimestamp(r['fired_at'], tz):%H:%M}",
+            "prompt": r["prompt_text"],
+            "answer": r["answer"],
+        }
+        for r in rows
+    ]
+
+
 def render_day(day: date, *, max_chars: int = 3000) -> str:
     """One local day as text: captures (with done state), check-in answers,
     and what was asked of the assistant. Empty string if nothing happened."""
     date_str = day.isoformat()
     sections: list[str] = []
 
-    captures = daily_notes.read_captures(date_str)
+    captures = captures_store.read_captures(date_str)
     if captures:
         lines = [f"- [{'x' if c['done'] else ' '}] {c['time']} {c['text']}" for c in captures]
         sections.append("Captures:\n" + "\n".join(lines))
 
-    answered = [e for e in checkin_log.read_entries(date_str) if e["answer"]]
+    answered = checkin_answers(day)
     if answered:
         lines = [
             f'- {e["time"]} "{_clip(e["prompt"], 120)}" -> {_clip(e["answer"], _ANSWER_CHARS)}'
@@ -96,7 +113,7 @@ def render_days(first: date, last: date, *, per_day_chars: int = 1200, total_cha
 def open_captures(today: date) -> list[dict]:
     """All unticked captures up to today, oldest first — they carry over
     until done."""
-    return daily_notes.open_captures(today.isoformat())
+    return captures_store.open_captures(today.isoformat())
 
 
 def due_label(due: str | None, today: date) -> str:

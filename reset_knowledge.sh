@@ -12,36 +12,26 @@
 # (`uv run uvicorn ...`) and Docker (`docker compose up`) each have their own
 # ./data/; this script clears the one next to it.
 #
-# The Obsidian vault (captures, check-ins, reviews, planning notes) is NOT touched
-# by default. It's synced live to every device you've paired via
-# Syncthing — deleting it here would delete it everywhere once sync
-# runs. Pass --vault if you genuinely want that too.
-#
-# app.db (settings, reminders, the task library, check-in scheduling, device
-# errors, the writer log; see utils/db.py) is also NOT touched: it is
-# configuration and history, not disposable state like memory.db is.
+# app.db (captures, check-in answers, day plans, reviews, reminders, settings,
+# ...; see utils/db.py) is NOT touched: it holds your content, not disposable
+# state like memory.db.
 #
 # The bundled Radicale calendar data (./data/radicale) is likewise NOT
-# touched — it's real calendar events, the same "not disposable" category
-# as the vault, not derived/rebuildable state.
+# touched — it's real calendar events.
 #
 # Usage:
-#   ./reset_knowledge.sh                 reset memory/index/checkpoints only
-#   ./reset_knowledge.sh --vault         also wipe the vault (dangerous, see above)
+#   ./reset_knowledge.sh                 reset checkpoints and recordings
 #   ./reset_knowledge.sh --dry-run       show what would be deleted, delete nothing
-#   ./reset_knowledge.sh --vault --dry-run
 
 set -euo pipefail
 
-WIPE_VAULT=false
 DRY_RUN=false
 
 for arg in "$@"; do
     case "$arg" in
-        --vault) WIPE_VAULT=true ;;
         --dry-run) DRY_RUN=true ;;
         --help|-h)
-            sed -n '2,31p' "$0"
+            sed -n '2,24p' "$0"
             exit 0
             ;;
         *)
@@ -55,13 +45,6 @@ done
 
 MEMORY_DB="./data/memory.db"
 RECEIVED_NOTES_DIR="./received_notes"
-
-# Vault path: respect VAULT_PATH from .env if present, else the coded
-# default (./data/vault), matching utils/vault.py exactly.
-VAULT_DIR="./data/vault"
-if [[ -f .env ]] && grep -q '^VAULT_PATH=' .env; then
-    VAULT_DIR="$(grep '^VAULT_PATH=' .env | tail -1 | cut -d'=' -f2-)"
-fi
 
 found_memory_db=()
 [[ -f "$MEMORY_DB" ]] && found_memory_db+=("$MEMORY_DB")
@@ -78,11 +61,6 @@ else
 fi
 if [[ -d "$RECEIVED_NOTES_DIR" ]]; then
     echo "  - Raw received voice recordings: $RECEIVED_NOTES_DIR/*"
-fi
-if $WIPE_VAULT; then
-    echo "  - THE VAULT ITSELF: $VAULT_DIR"
-    echo "    WARNING: this is synced live to every paired device via Syncthing."
-    echo "    Deleting it here deletes your notes everywhere, once sync runs."
 fi
 echo
 echo "The current thread is held in memory, so it only clears by restarting the app."
@@ -116,11 +94,6 @@ done
 if [[ -d "$RECEIVED_NOTES_DIR" ]]; then
     echo "Clearing $RECEIVED_NOTES_DIR ..."
     rm -rf "${RECEIVED_NOTES_DIR:?}"/*
-fi
-
-if $WIPE_VAULT; then
-    echo "Wiping vault at $VAULT_DIR ..."
-    rm -rf "${VAULT_DIR:?}"/*
 fi
 
 echo

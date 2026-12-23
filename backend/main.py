@@ -108,13 +108,15 @@ from jobs.reminders import fire_reminder
 
 from utils import (
     alert_sounds_store,
+    captures_store,
     checkins_store,
     device_errors_store,
     device_state,
+    plans_store,
     reminders_store,
     settings_store,
+    reviews,
     task_library_store,
-    vault,
     writer_log,
 )
 from utils import transcription
@@ -131,6 +133,7 @@ from routes.day_planning import router as day_planning_router
 from routes.task_library import router as task_library_router
 from routes.captures import router as captures_router
 from routes.today import router as today_router
+from routes.history import router as history_router
 from routes.calendar_events import router as calendar_events_router
 from routes.admin import router as admin_router
 from routes.firmware import router as firmware_router
@@ -163,13 +166,12 @@ async def lifespan(app: FastAPI):
     for store in (
         settings_store, reminders_store, checkins_store, task_library_store,
         alert_sounds_store, device_state, device_errors_store, writer_log,
+        captures_store, plans_store, reviews,
     ):
         await asyncio.to_thread(store.init_db)
     apply_persisted(await asyncio.to_thread(settings_store.load_all))
     # The scheduler is built at import with the default zone; adopt the saved one.
     scheduler.configure(timezone=settings.zoneinfo())
-
-    vault.ensure_vault_dirs()
 
     # Best-effort: creates the calendar collection at CALDAV_URL if it
     # doesn't exist yet (fresh Radicale instance, or a first-run against
@@ -362,6 +364,7 @@ app.include_router(day_planning_router)  # /day-plans/run
 app.include_router(task_library_router)  # /task-library
 app.include_router(captures_router)  # /captures
 app.include_router(today_router)  # /today
+app.include_router(history_router)  # /history/days, /history/reviews
 app.include_router(calendar_events_router)  # /calendar-events
 app.include_router(admin_router)  # /admin/jobs, /admin/device, /admin/device-errors, /admin/writer-log
 app.include_router(firmware_router)  # /admin/firmware
@@ -576,10 +579,6 @@ class SettingsUpdate(BaseModel):
     # turn (agent/graph.py's call_llm, via trim_messages). No rescheduling
     # — read fresh on every agent turn.
     max_history_tokens: int | None = None
-    # Vault note id to clone from for a new day's task-planning note
-    # (agent/settings.py's planning_template_note_id). Blank is a valid
-    # "no template, start with empty headings" state.
-    planning_template_note_id: str | None = None
     # Alert sound id pinned on generate_schedule_blocks' auto-created
     # boundary reminders (agent/settings.py's chime_alert_sound_id).
     # Blank is a valid "no pinned sound" state.
@@ -652,7 +651,6 @@ class SettingsResponse(BaseModel):
     # Never the raw token — see _current_settings()'s comment.
     gotify_token_set: bool
     max_history_tokens: int
-    planning_template_note_id: str
     chime_alert_sound_id: str
     lmstudio_chat_model: str
     lmstudio_writer_model: str
@@ -683,7 +681,6 @@ def _current_settings() -> dict:
         # is configured, enough for the Settings page's placeholder text.
         "gotify_token_set": bool(settings.gotify_token),
         "max_history_tokens": settings.max_history_tokens,
-        "planning_template_note_id": settings.planning_template_note_id,
         "chime_alert_sound_id": settings.chime_alert_sound_id,
         "lmstudio_chat_model": settings.lmstudio_chat_model,
         "lmstudio_writer_model": settings.lmstudio_writer_model,
@@ -776,9 +773,6 @@ async def _apply_settings_update(update: SettingsUpdate) -> None:
     if update.max_history_tokens is not None:
         settings.max_history_tokens = update.max_history_tokens
         changed["max_history_tokens"] = str(update.max_history_tokens)
-    if update.planning_template_note_id is not None:
-        settings.planning_template_note_id = update.planning_template_note_id.strip()
-        changed["planning_template_note_id"] = settings.planning_template_note_id
     if update.chime_alert_sound_id is not None:
         settings.chime_alert_sound_id = update.chime_alert_sound_id.strip()
         changed["chime_alert_sound_id"] = settings.chime_alert_sound_id
@@ -1097,8 +1091,7 @@ async def reply_checkin(checkin_id: str, request: CheckinReplyRequest):
 # React SPA (dashboard/) — registered last so Starlette's registration-order
 # route matching never lets this shadow a real API route above. Vite emits
 # hashed assets under dist/assets/, which can't collide with an API path;
-# every other unmatched GET (client-side routes like /vault, /settings,
-# /projects/foo) falls through to index.html and React Router takes over
+# every other unmatched GET (client-side routes like /history, /settings) falls through to index.html and React Router takes over
 # from there. This replaces the old GET "/" / GET "/project/{name}"
 # routes' server-side session-gated HTML serving — the SPA's RequireAuth
 # guard (dashboard/src/components/RequireAuth.tsx) does that client-side

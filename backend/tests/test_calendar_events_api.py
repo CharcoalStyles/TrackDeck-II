@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from agent.settings import settings
-from utils import event_log
+from utils import checkins_store, event_log
 
 
 @pytest.fixture
@@ -104,7 +104,7 @@ def test_delete_logs_a_delete_edit_with_the_event_as_it_was(cal):
 def test_today_takes_a_date_and_exposes_event_details(cal, tmp_path, monkeypatch):
     from routes import today
 
-    monkeypatch.setenv("VAULT_PATH", str(tmp_path / "vault"))
+    checkins_store.init_db()
     seen = {}
     monkeypatch.setattr(today, "get_events_in_range", lambda a, b: seen.update(a=a, b=b) or {"success": True, "events": [
         {"uid": "u9", "summary": "Trip", "start": "20991231T150000Z", "end": "20991231T160000Z",

@@ -3,10 +3,8 @@ routes/reflection.py
 ----------------------
 Backend for the dashboard's evening reflection page — a normal
 authenticated SPA route (unlike static/checkin.html's zero-session
-magic-link design), reached via a date+session deep link the daily
-digest email includes when a planning note exists for that day (see
-jobs/digest.py's _build_reflection_block). Reads and writes the same
-planning note agent/tools/planning.py's tools already use.
+magic-link design), part of the Day planning page. Reads and writes
+the same day plans (utils/plans_store.py) as agent/tools/planning.py's tools.
 """
 from __future__ import annotations
 
@@ -16,18 +14,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 import auth
-from utils import vault
-from utils.planning import (
-    REFLECTION_SECTION_HEADING,
-    format_reflection_section,
-    parse_reflection_section,
-    reflection_is_filled,
-)
+from utils import plans_store
+from utils.planning import reflection_is_filled
 
 router = APIRouter()
 
-SCHEDULE_SECTION = "Generated Schedule & Sprints"
-REFLECTION_SECTION = REFLECTION_SECTION_HEADING
+
+def _title(date: str) -> str:
+    return f"Planning — {date}"
 
 
 class ReflectionResponse(BaseModel):
@@ -58,21 +52,13 @@ class ReflectionHistoryItem(BaseModel):
 
 @router.get("/reflection/history", response_model=list[ReflectionHistoryItem])
 async def list_reflection_history(_: Annotated[None, Depends(auth.require_session_or_token)]):
-    """Every day that has a planning note, most recent first — backs the
+    """Every day that has a plan, most recent first — backs the
     dashboard's reflection-history list, since /reflection itself only
     ever addresses one exact date."""
-    items = []
-    for entry in vault.list_planning_notes():
-        note = vault.parse_note(vault.planning_note_path(entry["date"]))
-        values = parse_reflection_section(vault.get_section(note.body, REFLECTION_SECTION)) if note else {}
-        items.append(
-            {
-                "date": entry["date"],
-                "title": entry["title"],
-                "has_reflection": reflection_is_filled(values),
-            }
-        )
-    return items
+    return [
+        {"date": plan["date"], "title": _title(plan["date"]), "has_reflection": reflection_is_filled(plan)}
+        for plan in plans_store.list_plans()
+    ]
 
 
 @router.get("/reflection", response_model=ReflectionResponse)
@@ -81,38 +67,15 @@ async def get_reflection(
     _: Annotated[None, Depends(auth.require_session_or_token)],
     session: str = "planning",
 ):
-    note = vault.parse_note(vault.planning_note_path(date))
-    if note is None:
-        raise HTTPException(status_code=404, detail=f"No planning note found for {date}.")
-    reflection = parse_reflection_section(vault.get_section(note.body, REFLECTION_SECTION))
-    return {
-        "date": date,
-        "session": session,
-        "title": note.title,
-        "schedule": vault.get_section(note.body, SCHEDULE_SECTION),
-        **reflection,
-    }
+    plan = plans_store.get_plan(date)
+    if plan is None:
+        raise HTTPException(status_code=404, detail=f"No plan found for {date}.")
+    return {**plan, "session": session, "title": _title(date)}
 
 
 @router.post("/reflection", response_model=ReflectionResponse)
 async def save_reflection(
     update: ReflectionUpdate, _: Annotated[None, Depends(auth.require_session_or_token)]
 ):
-    note = vault.get_or_create_planning_note(update.date)
-    values = {
-        "energy_rating": update.energy_rating,
-        "what_worked_well": update.what_worked_well,
-        "what_had_friction": update.what_had_friction,
-        "adjustments": update.adjustments,
-    }
-    note.body = vault.replace_section(note.body, REFLECTION_SECTION, format_reflection_section(values))
-    note.updated = vault.now_iso()
-    vault.write_note_atomic(note.path, vault.serialize_note(note))
-
-    return {
-        "date": update.date,
-        "session": update.session,
-        "title": note.title,
-        "schedule": vault.get_section(note.body, SCHEDULE_SECTION),
-        **values,
-    }
+    plans_store.save_reflection(update.date, update.model_dump())
+    return {**plans_store.get_plan(update.date), "session": update.session, "title": _title(update.date)}

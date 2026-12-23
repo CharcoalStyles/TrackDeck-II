@@ -1,25 +1,35 @@
 """
 utils/reviews.py
 -----------------
-Vault review files, written by jobs/evening.py (daily commentary) and
-jobs/reviews.py (weekly, monthly). Plain markdown with a small frontmatter
-block, one file per period:
-
-    Reviews/Daily/YYYY-MM-DD.md
-    Reviews/Weekly/YYYY-Www.md      (ISO week)
-    Reviews/Monthly/YYYY-MM.md
-
-Re-running a job for the same period overwrites its file.
+Saved messages worth looking back on, written by jobs/evening.py (daily
+commentary) and jobs/reviews.py (weekly, monthly). One row per period, keyed
+"YYYY-MM-DD", "YYYY-Www" (ISO week) or "YYYY-MM"; re-running a job for the
+same period overwrites its row.
 """
 from __future__ import annotations
 
+import time
 from datetime import date
-from pathlib import Path
 
-from utils import vault
+from utils import db
 
-REVIEWS_DIRNAME = "Reviews"
 KINDS = ("daily", "weekly", "monthly")
+
+
+def init_db() -> None:
+    with db.connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reviews (
+                kind TEXT NOT NULL,
+                period TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (kind, period)
+            )
+            """
+        )
 
 
 def period_key(kind: str, day: date) -> str:
@@ -33,32 +43,26 @@ def period_key(kind: str, day: date) -> str:
     raise ValueError(f"unknown review kind: {kind}")
 
 
-def review_file(kind: str, key: str) -> Path:
+def write_review(kind: str, key: str, title: str, body: str) -> None:
     if kind not in KINDS:
         raise ValueError(f"unknown review kind: {kind}")
-    return vault.vault_root() / REVIEWS_DIRNAME / kind.capitalize() / f"{key}.md"
-
-
-def write_review(kind: str, key: str, title: str, body: str) -> Path:
-    path = review_file(kind, key)
-    content = (
-        f"---\ntype: review-{kind}\nperiod: {key}\ngenerated: {vault.now_iso()}\n---\n\n"
-        f"# {title}\n\n{body.strip()}\n"
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    vault.write_note_atomic(path, content)
-    return path
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO reviews (kind, period, title, body, created_at) VALUES (?, ?, ?, ?, ?)",
+            (kind, key, title, body.strip(), int(time.time())),
+        )
 
 
 def read_review_body(kind: str, key: str) -> str | None:
-    """The review's text without frontmatter and title heading, or None."""
-    path = review_file(kind, key)
-    if not path.exists():
-        return None
-    text = path.read_text(encoding="utf-8")
-    if text.startswith("---\n"):
-        _, _, text = text[4:].partition("\n---\n")
-    lines = text.strip().splitlines()
-    if lines and lines[0].startswith("# "):
-        lines = lines[1:]
-    return "\n".join(lines).strip() or None
+    with db.connect() as conn:
+        row = conn.execute("SELECT body FROM reviews WHERE kind = ? AND period = ?", (kind, key)).fetchone()
+    return (row["body"] or None) if row else None
+
+
+def list_reviews(kind: str) -> list[dict]:
+    """Every saved review of one kind, newest period first: period, title, body."""
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT period, title, body FROM reviews WHERE kind = ? ORDER BY period DESC", (kind,)
+        ).fetchall()
+    return [dict(row) for row in rows]

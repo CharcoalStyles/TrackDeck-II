@@ -20,7 +20,8 @@ from utils import db
 
 @pytest.fixture(autouse=True)
 def app_db(monkeypatch, tmp_path):
-    """Every test gets its own empty app.db, so none can touch a real one."""
+    """Every test gets its own app.db path, so none can touch a real one.
+    Nothing creates the file until a store's init_db() runs."""
     path = tmp_path / "app.db"
     monkeypatch.setattr(db, "DB_PATH", str(path))
     return path

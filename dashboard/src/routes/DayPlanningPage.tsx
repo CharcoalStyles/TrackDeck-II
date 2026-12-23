@@ -105,7 +105,7 @@ export default function DayPlanningPage() {
           </p>
           <p className="mb-4 text-xs text-text-muted">
             Add tasks (with a rough time estimate each) and hit the button — they're saved to the
-            day's planning note and a schedule is built around your calendar straight away. Leave the
+            day's plan and a schedule is built around your calendar straight away. Leave the
             task list empty to schedule whatever's already saved in that day's note.
           </p>
 

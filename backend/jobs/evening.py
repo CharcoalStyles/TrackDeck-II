@@ -9,9 +9,9 @@ assembled entirely by code, with no model call:
   2. how many captures are still unticked, with a link to the dashboard,
      naming any that are overdue or due by tomorrow
   3. tomorrow's calendar and reminders
-Check-in answers are not in it; they stay in the vault's Check-ins/ notes.
-With settings.daily_commentary on, the same text is saved to
-Reviews/Daily/YYYY-MM-DD.md.
+Check-in answers are not in it; they are on the dashboard's History page.
+With settings.daily_commentary on, the same text is saved as
+that day's daily review.
 
 Also the nightly housekeeping: forget the current thread so tomorrow starts
 fresh, and prune stale thread locks and old raw voice recordings. It runs
@@ -77,8 +77,8 @@ def compose_evening_message(today: date | None = None) -> tuple[str, date]:
     return "\n\n".join(parts), today
 
 
-def save_daily_commentary(text: str, day: date):
-    return reviews.write_review(
+def save_daily_commentary(text: str, day: date) -> None:
+    reviews.write_review(
         "daily", reviews.period_key("daily", day), f"Daily commentary — {day.strftime('%A %d %B %Y')}", text
     )
 
@@ -117,8 +117,7 @@ async def send_evening_message() -> None:
     try:
         text, day = await asyncio.to_thread(compose_evening_message)
         if settings.daily_commentary:
-            path = await asyncio.to_thread(save_daily_commentary, text, day)
-            logger.info("Daily commentary saved to %s.", path.name)
+            await asyncio.to_thread(save_daily_commentary, text, day)
         await asyncio.to_thread(deliver, "Evening", text, EVENING_PRIORITY)
         logger.info("Evening message sent.")
     except Exception as e:
