@@ -28,8 +28,9 @@ logger = logging.getLogger(__name__)
 
 ALARM_PRIORITY = 7
 LOUD_PRIORITY = 10
-# The device rings for five minutes; the extra one lets a late press reach us.
-ESCALATE_AFTER = timedelta(minutes=6)
+# The device rings for one minute (ALARM_RING_MAX_MS in firmware/main); the
+# rest lets a late press reach us.
+ESCALATE_AFTER = timedelta(seconds=90)
 DEVICE_SILENT_AFTER_SECONDS = 30 * 60
 
 

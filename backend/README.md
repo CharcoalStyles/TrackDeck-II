@@ -185,8 +185,8 @@ Change the defaults under Settings, or one event's type and alerts on the Upcomi
 set on the event itself in a calendar app is added to these. An event added too late for any alert
 rings when it starts. An all-day event gets one quiet alert at `morning_time`.
 
-At the alert time the device rings until BOOT is pressed (for at most 5 minutes) and the phone gets
-a push. If nobody has pressed BOOT after 6 minutes, the phone gets a second push at the highest
+At the alert time the device rings until BOOT is pressed (for at most 1 minute) and the phone gets
+a push. If nobody has pressed BOOT after 90 seconds, the phone gets a second push at the highest
 priority. While the device is offline, or on firmware from before 0.9.0, the first push already is.
 
 ## Dashboard

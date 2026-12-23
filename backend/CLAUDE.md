@@ -218,7 +218,7 @@ when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `mon
   `morning_time`; schedule blocks we generated get none; an event added after its last alert
   rings at its start.
 - **Event alarms** (`jobs/alarms.py`, `utils/alarms_store.py`) — at `due_at`: a push at priority 7,
-  and the device rings from its own cache. No `POST /device/alarm/{id}/ack` within 6 minutes: a
+  and the device rings from its own cache. No `POST /device/alarm/{id}/ack` within 90 seconds: a
   second push at priority 10. If the device can't answer (old firmware, or no sync for 30 minutes)
   the first push is already priority 10.
 - **Day planning** is ad hoc: `routes/day_planning.py` `POST /day-plans/run` saves the tasks into that

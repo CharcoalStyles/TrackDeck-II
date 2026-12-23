@@ -97,7 +97,7 @@ static const char *TAG = "bringup";
 // every commit that changes main/ or components/ source, in the same
 // commit as the change itself -- this is the single point of truth for
 // both /device/sync and /device/error, so bumping here covers both.
-#define FIRMWARE_VERSION "0.9.0-alarms"
+#define FIRMWARE_VERSION "0.9.1-alarms"
 
 static EventGroupHandle_t s_wifi_event_group;
 static int s_wifi_retry_count = 0;
@@ -1371,14 +1371,20 @@ static bool wav_file_matches_codec_format(const wav_fmt_info_t &fmt) {
            (fmt.num_channels == 1 || fmt.num_channels == 2);
 }
 
-// Set by the BOOT callback in ring_until_stopped(); every playback loop below
-// checks it, so a press cuts the sound off instead of waiting for its end.
+// Set by the BOOT callback in ring_until_stopped(), and the time it has to be
+// quiet by (0 = no limit). Every playback loop below checks both, so a press or
+// the limit cuts the sound off instead of waiting for its end.
 static volatile bool s_stop_ringing = false;
+static int64_t s_ring_until_us = 0;
+
+static bool playback_should_stop(void) {
+    return s_stop_ringing || (s_ring_until_us != 0 && esp_timer_get_time() >= s_ring_until_us);
+}
 
 // Shared tail for both the WAV and generated-tone playback paths.
 static void codec_write_pcm_chunked(const uint8_t *data, size_t total_bytes) {
     size_t offset = 0;
-    while (offset < total_bytes && !s_stop_ringing) {
+    while (offset < total_bytes && !playback_should_stop()) {
         size_t remaining = total_bytes - offset;
         size_t chunk = remaining < CHIME_IO_CHUNK_FRAMES * CHIME_CHANNELS * CHIME_BYTES_PER_SAMPLE
                            ? remaining
@@ -1425,7 +1431,7 @@ static bool play_wav_file(const char *path) {
     }
 
     uint32_t bytes_remaining = fmt.data_length;
-    while (bytes_remaining > 0 && !s_stop_ringing) {
+    while (bytes_remaining > 0 && !playback_should_stop()) {
         size_t want_bytes = read_frames * src_bytes_per_frame;
         if (want_bytes > bytes_remaining) {
             want_bytes = bytes_remaining;
@@ -1548,7 +1554,9 @@ static void play_chime(const char *pinned_sound_id, int pinned_sound_volume, int
     }
 }
 
-#define ALARM_RING_MAX_MS (5 * 60 * 1000)
+// The backend sends its louder push 30 s after this (ESCALATE_AFTER in
+// backend/jobs/alarms.py): change both together.
+#define ALARM_RING_MAX_MS (60 * 1000)
 #define ALARM_RING_GAP_MS 3000
 
 // Puts the event on screen and repeats the chime until BOOT is pressed, for at
@@ -1562,15 +1570,16 @@ static bool ring_until_stopped(const sync_alarm_t &alarm) {
 
     eink_show_alarm(alarm);
 
-    int64_t ring_until_us = esp_timer_get_time() + (int64_t)ALARM_RING_MAX_MS * 1000;
-    while (!s_stop_ringing && esp_timer_get_time() < ring_until_us) {
+    s_ring_until_us = esp_timer_get_time() + (int64_t)ALARM_RING_MAX_MS * 1000;
+    while (!playback_should_stop()) {
         play_chime(alarm.alert_sound_id, alarm.alert_sound_volume, ALARM_VOLUME_PERCENT);
-        for (int waited_ms = 0; waited_ms < ALARM_RING_GAP_MS && !s_stop_ringing; waited_ms += 50) {
+        for (int waited_ms = 0; waited_ms < ALARM_RING_GAP_MS && !playback_should_stop(); waited_ms += 50) {
             vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
     bool pressed = s_stop_ringing;
     s_stop_ringing = false;
+    s_ring_until_us = 0;
 
     // BOOT is also the wake pin for push-to-talk: going to sleep while it is
     // still held would start a recording. Bounded so that a stuck button can't

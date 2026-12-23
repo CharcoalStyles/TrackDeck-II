@@ -214,7 +214,7 @@ does not accept the `auth` device token at all. Only the `/device/checkin/{id}/s
 ### 3.4 `POST /device/alarm/{alarm_id}/ack` — an event alarm was stopped
 
 No request body. `{alarm_id}` is the `id` of an `alarms[]` entry of kind `event`. Send it when BOOT
-was pressed, as soon as wifi is up: 6 minutes after `due_at` the backend pushes to the phone at the
+was pressed, as soon as wifi is up: 90 seconds after `due_at` the backend pushes to the phone at the
 highest priority unless it has this. A 2xx or a 404 means done; on anything else keep the id across
 deep sleep and send it again next cycle.
 
@@ -273,7 +273,7 @@ present:
 3. Ring each alarm that is due, once per `id`: also when it came due during a sync, or is already due
    when it arrives. One more than 10 minutes late is skipped.
 4. `kind: "event"`: show the start time, title and location, and repeat the chime until BOOT is
-   pressed, for at most 5 minutes. Then do a full sync cycle, sending the acknowledgement (§3.4)
+   pressed, for at most 1 minute. Then do a full sync cycle, sending the acknowledgement (§3.4)
    first if BOOT was pressed.
 5. `kind: "reminder"`: chime once and go back to sleep, without wifi. No acknowledgement.
 

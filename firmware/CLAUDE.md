@@ -42,7 +42,7 @@ A dual-purpose device, one physical board (Waveshare ESP32-S3-ePaper-1.54 V2, no
    display, goes back to sleep.
 3. **Exact-time alarms** (F9) — the device wakes itself for each entry of `alarms`, independent of
    the poll interval, from a cache of 8 in RTC memory (`s_alarms`), so they ring with wifi or the
-   backend down. An event rings until BOOT is pressed, for at most 5 minutes, then the device does
+   backend down. An event rings until BOOT is pressed, for at most 1 minute, then the device does
    a full sync and acknowledges it (`POST /device/alarm/{id}/ack`); a reminder chimes once and goes
    straight back to sleep without wifi.
 

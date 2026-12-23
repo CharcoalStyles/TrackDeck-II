@@ -13,7 +13,7 @@ The device does three things on one physical board:
    backend, renders it to the eink display, goes back to sleep.
 3. **Exact-time alarms** — the device wakes itself for up to 8 cached alarms,
    independent of the regular poll interval and of wifi. A calendar event rings
-   until BOOT is pressed (for at most 5 minutes) and the press is reported to
+   until BOOT is pressed (for at most 1 minute) and the press is reported to
    the backend; a reminder chimes once.
 
 Alarms are the one thing the device delivers itself; the backend also pushes
