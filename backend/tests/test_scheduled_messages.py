@@ -9,12 +9,13 @@ from agent import scheduler
 from agent.settings import settings
 from jobs import common, evening, morning
 from jobs import reviews as review_jobs
-from utils import checkin_log, daily_notes, day_context, event_log, morning_context, reviews
+from utils import captures_store, checkins_store, day_context, event_log, morning_context, reviews
 
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    monkeypatch.setenv("VAULT_PATH", str(tmp_path / "vault"))
+    for store in (captures_store, checkins_store, reviews):
+        store.init_db()
     monkeypatch.setenv("EVENT_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(settings, "timezone", "UTC")
     monkeypatch.setattr(settings, "weather_enabled", True)
@@ -34,6 +35,13 @@ DAY = date(2026, 10, 22)  # a Thursday
 
 def _at(hour, minute=0, day=DAY):
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=settings.zoneinfo())
+
+
+def _checkin(checkin_id, when, status, prompt, answer=None):
+    fired = int(when.timestamp())
+    checkins_store.create_checkin(checkin_id, "low", prompt, fired)
+    checkins_store.mark_fired(checkin_id, fired)
+    checkins_store.mark_resolved(checkin_id, status, fired + 60, answer)
 
 
 def _stub_context(monkeypatch):
@@ -57,10 +65,7 @@ def test_period_keys():
 
 
 def test_review_round_trip_and_overwrite(env):
-    path = reviews.write_review("weekly", "2026-W43", "Weekly review", "First draft.")
-    assert path == env / "vault" / "Reviews" / "Weekly" / "2026-W43.md"
-    text = path.read_text()
-    assert text.startswith("---\ntype: review-weekly\nperiod: 2026-W43\n")
+    reviews.write_review("weekly", "2026-W43", "Weekly review", "First draft.")
     assert reviews.read_review_body("weekly", "2026-W43") == "First draft."
     reviews.write_review("weekly", "2026-W43", "Weekly review", "Second draft.")
     assert reviews.read_review_body("weekly", "2026-W43") == "Second draft."
@@ -71,10 +76,10 @@ def test_review_round_trip_and_overwrite(env):
 
 
 def test_render_day_combines_captures_checkins_and_interactions(env):
-    daily_notes.append_capture(_at(9, 5), "buy oat milk")
-    daily_notes.append_capture(_at(11, 0), "call the dentist")
-    checkin_log.append_entry("c1", _at(10), "answered", "What went well?", "Finished the draft")
-    checkin_log.append_entry("c2", _at(15), "skipped", "How is your energy?")
+    captures_store.append_capture(_at(9, 5), "buy oat milk")
+    captures_store.append_capture(_at(11, 0), "call the dentist")
+    _checkin("c1", _at(10), "answered", "What went well?", "Finished the draft")
+    _checkin("c2", _at(15), "skipped", "How is your energy?")
     with freeze_time("2026-10-22 12:30:00"):
         event_log.log_event(
             "interaction",
@@ -96,13 +101,13 @@ def test_render_day_combines_captures_checkins_and_interactions(env):
 
 def test_render_day_empty_and_clipped(env):
     assert day_context.render_day(DAY) == ""
-    daily_notes.append_capture(_at(9), "x" * 500)
+    captures_store.append_capture(_at(9), "x" * 500)
     assert len(day_context.render_day(DAY, max_chars=100)) <= 100
 
 
 def test_render_days_skips_quiet_days_and_clips_total(env):
-    daily_notes.append_capture(_at(9), "monday thing", )
-    daily_notes.append_capture(_at(9, day=date(2026, 10, 24)), "saturday thing")
+    captures_store.append_capture(_at(9), "monday thing", )
+    captures_store.append_capture(_at(9, day=date(2026, 10, 24)), "saturday thing")
     text = day_context.render_days(date(2026, 10, 19), date(2026, 10, 25))
     assert "[Saturday 24 October 2026]" in text and "[Thursday 22 October 2026]" in text
     assert "Friday" not in text
@@ -111,19 +116,17 @@ def test_render_days_skips_quiet_days_and_clips_total(env):
 
 
 def test_open_captures_roll_forward_until_ticked(env):
-    daily_notes.append_capture(_at(9, day=date(2026, 10, 12)), "record the audio log")
-    first = daily_notes.append_capture(_at(9), "done already")
-    path = daily_notes.daily_notes_file(DAY.isoformat())
-    path.write_text(path.read_text().replace(f"- [ ] 09:00 done already ^{first}", f"- [x] 09:00 done already ^{first}"))
+    captures_store.append_capture(_at(9, day=date(2026, 10, 12)), "record the audio log")
+    first = captures_store.append_capture(_at(9), "done already")
+    captures_store.update_capture(DAY.isoformat(), first, done=True)
     assert day_context.render_open_captures(DAY).splitlines() == ["- Mon 12 Oct 09:00 record the audio log"]
     assert day_context.render_open_captures(date(2026, 10, 11)) == ""  # not before it existed
 
 
 def test_leftover_captures_exclude_ticked(env):
-    first = daily_notes.append_capture(_at(9), "done already")
-    daily_notes.append_capture(_at(10), "still open")
-    path = daily_notes.daily_notes_file(DAY.isoformat())
-    path.write_text(path.read_text().replace(f"- [ ] 09:00 done already ^{first}", f"- [x] 09:00 done already ^{first}"))
+    first = captures_store.append_capture(_at(9), "done already")
+    captures_store.append_capture(_at(10), "still open")
+    captures_store.update_capture(DAY.isoformat(), first, done=True)
     assert day_context.render_open_captures(DAY).splitlines() == ["- 10:00 still open"]
 
 
@@ -206,7 +209,7 @@ def test_render_forecast_and_weather_switch(env, monkeypatch):
 
 def test_morning_prompt_carries_today_tomorrow_and_leftovers(env, monkeypatch):
     _stub_context(monkeypatch)
-    daily_notes.append_capture(_at(9, day=date(2026, 10, 21)), "renew the permit")
+    captures_store.append_capture(_at(9, day=date(2026, 10, 21)), "renew the permit")
     prompt = morning.build_prompt(DAY)
     assert "Today is Thursday 22 October 2026" in prompt
     assert "CAL 2026-10-22..2026-10-22" in prompt and "CAL 2026-10-23..2026-10-23" in prompt
@@ -234,8 +237,8 @@ def test_morning_message_lists_every_open_capture(env, monkeypatch):
     _stub_context(monkeypatch)
     monkeypatch.setattr(morning, "write", lambda p, **k: "Good morning text")
     assert "Still open" not in morning.compose_morning_message(DAY)
-    daily_notes.append_capture(_at(9, day=date(2026, 10, 12)), "print the dice holder")
-    daily_notes.append_capture(_at(9, day=date(2026, 10, 21)), "renew the permit")
+    captures_store.append_capture(_at(9, day=date(2026, 10, 12)), "print the dice holder")
+    captures_store.append_capture(_at(9, day=date(2026, 10, 21)), "renew the permit")
     morning_context._cache.clear()  # the snapshot is per day; start a fresh one
     text = morning.compose_morning_message(DAY)
     assert text.startswith("Good morning text\n\nStill open (unticked captures):\n")
@@ -245,20 +248,20 @@ def test_morning_message_lists_every_open_capture(env, monkeypatch):
 
 def test_captures_line_counts_and_links(env, monkeypatch):
     assert evening.captures_line(DAY) == "No unticked captures."
-    daily_notes.append_capture(_at(9), "one")
+    captures_store.append_capture(_at(9), "one")
     assert evening.captures_line(DAY) == "1 unticked capture."
-    daily_notes.append_capture(_at(10), "two")
+    captures_store.append_capture(_at(10), "two")
     monkeypatch.setattr(settings, "public_base_url", "https://pa.example.com/")
     assert evening.captures_line(DAY) == "2 unticked captures. https://pa.example.com/"
-    daily_notes.append_capture(_at(9, day=date(2026, 10, 15)), "older")
+    captures_store.append_capture(_at(9, day=date(2026, 10, 15)), "older")
     assert evening.captures_line(DAY).startswith("3 unticked captures (1 from earlier days).")
 
 
 def test_due_captures_are_labelled_and_come_first(env):
-    daily_notes.append_capture(_at(9), "no deadline")
-    daily_notes.append_capture(_at(9), "nappies", "2026-10-25")
-    daily_notes.append_capture(_at(9), "rego", "2026-10-22")
-    daily_notes.append_capture(_at(9), "library books", "2026-10-20")
+    captures_store.append_capture(_at(9), "no deadline")
+    captures_store.append_capture(_at(9), "nappies", "2026-10-25")
+    captures_store.append_capture(_at(9), "rego", "2026-10-22")
+    captures_store.append_capture(_at(9), "library books", "2026-10-20")
     assert day_context.render_open_captures(DAY).splitlines() == [
         "- 09:00 library books (overdue, was due Tue 20 Oct)",
         "- 09:00 rego (due today)",
@@ -268,17 +271,17 @@ def test_due_captures_are_labelled_and_come_first(env):
 
 
 def test_evening_captures_line_names_what_is_due(env):
-    daily_notes.append_capture(_at(9), "nappies", "2026-10-25")
-    daily_notes.append_capture(_at(9), "rego", "2026-10-22")
-    daily_notes.append_capture(_at(9), "call mum", "2026-10-23")
+    captures_store.append_capture(_at(9), "nappies", "2026-10-25")
+    captures_store.append_capture(_at(9), "rego", "2026-10-22")
+    captures_store.append_capture(_at(9), "call mum", "2026-10-23")
     assert evening.captures_line(DAY).splitlines()[1:] == ["- rego (due today)", "- call mum (due tomorrow)"]
 
 
 def test_evening_message_structure_and_order(env, monkeypatch):
     monkeypatch.setattr(day_context, "render_calendar", lambda a, b: "- Fri 23 Oct 09:00-10:00 Dentist")
     monkeypatch.setattr(day_context, "render_reminders", lambda a, b: "")
-    checkin_log.append_entry("c1", _at(10), "answered", "What went well?", "Finished the draft")
-    daily_notes.append_capture(_at(9), "write report")
+    _checkin("c1", _at(10), "answered", "What went well?", "Finished the draft")
+    captures_store.append_capture(_at(9), "write report")
 
     def never(*a, **k):
         raise AssertionError("the evening message must not call a model")
@@ -298,7 +301,7 @@ def test_evening_message_structure_and_order(env, monkeypatch):
 def test_weekly_prompt_covers_the_iso_week(env, monkeypatch):
     monkeypatch.setattr(day_context, "render_calendar", lambda a, b, **kw: f"CAL {a}..{b}")
     monkeypatch.setattr(day_context, "render_plan_window", lambda d: "")
-    daily_notes.append_capture(_at(9), "midweek thing")
+    captures_store.append_capture(_at(9), "midweek thing")
     reviews.write_review("weekly", "2026-W42", "t", "Last week was calm.")
     key, prompt = review_jobs.build_weekly_prompt(date(2026, 10, 25))  # the Sunday
     assert key == "2026-W43"
@@ -336,17 +339,17 @@ def test_month_and_week_bounds(monkeypatch):
     assert review_jobs.week_bounds(date(2026, 10, 25)) == (date(2026, 10, 19), date(2026, 10, 25))
 
 
-def test_compose_weekly_and_monthly_write_files(env, monkeypatch):
+def test_compose_weekly_and_monthly_save_reviews(env, monkeypatch):
     monkeypatch.setattr(day_context, "render_calendar", lambda a, b, **kw: "")
     monkeypatch.setattr(review_jobs, "write", lambda p, **k: "Review text.")
-    path, text = review_jobs.compose_weekly_review(date(2026, 10, 25))
-    assert text == "Review text." and path.name == "2026-W43.md"
+    key, text = review_jobs.compose_weekly_review(date(2026, 10, 25))
+    assert text == "Review text." and key == "2026-W43"
     assert reviews.read_review_body("weekly", "2026-W43") == "Review text."
-    path, _ = review_jobs.compose_monthly_review(date(2026, 10, 31))
-    assert path == env / "vault" / "Reviews" / "Monthly" / "2026-10.md"
+    key, _ = review_jobs.compose_monthly_review(date(2026, 10, 31))
+    assert key == "2026-10"
     monkeypatch.setattr(settings, "monthly_review_timing", "first_morning")
-    path, _ = review_jobs.compose_monthly_review(date(2026, 11, 1))
-    assert path == env / "vault" / "Reviews" / "Monthly" / "2026-10.md"
+    key, _ = review_jobs.compose_monthly_review(date(2026, 11, 1))
+    assert key == "2026-10"
 
 
 def test_writer_empty_reply_raises(monkeypatch):

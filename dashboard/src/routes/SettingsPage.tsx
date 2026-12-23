@@ -405,7 +405,6 @@ function ScheduleCard({ data, onSaved }: { data?: Settings; onSaved: () => void 
 
 function PlanningCard({ data, onSaved }: { data?: Settings; onSaved: () => void }) {
   const { status, save } = useSettingsSave(onSaved)
-  const [templateId, setTemplateId] = useState('')
   const [chimeId, setChimeId] = useState('')
 
   const soundsQuery = useQuery({
@@ -418,7 +417,6 @@ function PlanningCard({ data, onSaved }: { data?: Settings; onSaved: () => void 
 
   useEffect(() => {
     if (!data) return
-    setTemplateId(data.planning_template_note_id || '')
     setChimeId(data.chime_alert_sound_id || '')
   }, [data])
 
@@ -426,19 +424,9 @@ function PlanningCard({ data, onSaved }: { data?: Settings; onSaved: () => void 
     <Card>
       <h2 className="mb-1 text-lg font-semibold">Day planning</h2>
       <p className="mb-3 text-sm text-text-muted">
-        A new day&apos;s planning note starts from the template note below (blank = empty
-        headings). The chime sound is pinned on the reminders generated at schedule-block
+        The chime sound is pinned on the reminders generated at schedule-block
         boundaries (blank = a random sound).
       </p>
-      <FieldRow label="Template note id">
-        <input
-          type="text"
-          value={templateId}
-          onChange={(e) => setTemplateId(e.target.value)}
-          placeholder="blank = no template"
-          className={inputClass}
-        />
-      </FieldRow>
       <FieldRow label="Chime sound">
         <select value={chimeId} onChange={(e) => setChimeId(e.target.value)} className={inputClass}>
           <option value="">Random (default)</option>
@@ -451,7 +439,7 @@ function PlanningCard({ data, onSaved }: { data?: Settings; onSaved: () => void 
       </FieldRow>
       <button
         type="button"
-        onClick={() => save({ planning_template_note_id: templateId, chime_alert_sound_id: chimeId })}
+        onClick={() => save({ chime_alert_sound_id: chimeId })}
         className={primaryBtnClass}
       >
         Save

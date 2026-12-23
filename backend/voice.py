@@ -41,8 +41,7 @@ set either in production:
 A third optional field, checkin_id, IS meant for real hardware: it tags a
 reply as answering a specific mental-health check-in prompt
 (jobs/checkin.py) the device just displayed: no agent turn runs, the
-transcription is recorded as the answer in the vault's Check-ins/ file for
-the day and the check-in is marked answered.
+transcription is recorded as the answer and the check-in is marked answered.
 """
 import asyncio
 import logging

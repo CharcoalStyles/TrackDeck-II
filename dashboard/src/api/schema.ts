@@ -152,7 +152,7 @@ export interface paths {
         };
         /**
          * List Reflection History
-         * @description Every day that has a planning note, most recent first — backs the
+         * @description Every day that has a plan, most recent first — backs the
          *     dashboard's reflection-history list, since /reflection itself only
          *     ever addresses one exact date.
          */
@@ -311,6 +311,47 @@ export interface paths {
          * @description One day's view — today by default, or any `date` (YYYY-MM-DD).
          */
         get: operations["today_today_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/history/days": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * History Days
+         * @description Days with anything recorded, newest first, starting from today or from
+         *     the day before `before` (pass the last day shown to get the next page).
+         */
+        get: operations["history_days_history_days_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/history/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * History Reviews
+         * @description Every weekly or monthly review, newest first.
+         */
+        get: operations["history_reviews_history_reviews_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1296,6 +1337,72 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HistoryCapture */
+        HistoryCapture: {
+            /** Id */
+            id: string;
+            /** Time */
+            time: string;
+            /** Text */
+            text: string;
+            /** Done */
+            done: boolean;
+            /** Due */
+            due?: string | null;
+        };
+        /** HistoryCheckin */
+        HistoryCheckin: {
+            /** Time */
+            time: string;
+            /** Prompt */
+            prompt: string;
+            /** Answer */
+            answer: string;
+        };
+        /** HistoryDay */
+        HistoryDay: {
+            /** Date */
+            date: string;
+            /** Captures */
+            captures: components["schemas"]["HistoryCapture"][];
+            /** Checkins */
+            checkins: components["schemas"]["HistoryCheckin"][];
+            plan?: components["schemas"]["HistoryPlan"] | null;
+            /** Evening */
+            evening?: string | null;
+        };
+        /** HistoryDaysResponse */
+        HistoryDaysResponse: {
+            /** Days */
+            days: components["schemas"]["HistoryDay"][];
+            /** Has More */
+            has_more: boolean;
+        };
+        /** HistoryPlan */
+        HistoryPlan: {
+            /** Tasks */
+            tasks: components["schemas"]["HistoryTask"][];
+            /** Schedule */
+            schedule?: string | null;
+            /** Reflection */
+            reflection: components["schemas"]["HistoryReflection"][];
+        };
+        /** HistoryReflection */
+        HistoryReflection: {
+            /** Label */
+            label: string;
+            /** Text */
+            text: string;
+        };
+        /** HistoryTask */
+        HistoryTask: {
+            /** Task */
+            task: string;
+            /** Minutes */
+            minutes: number;
+            /** After */
+            after?: string | null;
+        };
         /** JobInfo */
         JobInfo: {
             /** Id */
@@ -1420,6 +1527,15 @@ export interface components {
             /** Reminders */
             reminders: components["schemas"]["Reminder"][];
         };
+        /** Review */
+        Review: {
+            /** Period */
+            period: string;
+            /** Title */
+            title: string;
+            /** Body */
+            body: string;
+        };
         /** ServerCheck */
         ServerCheck: {
             /** Ok */
@@ -1471,8 +1587,6 @@ export interface components {
             gotify_token_set: boolean;
             /** Max History Tokens */
             max_history_tokens: number;
-            /** Planning Template Note Id */
-            planning_template_note_id: string;
             /** Chime Alert Sound Id */
             chime_alert_sound_id: string;
             /** Lmstudio Chat Model */
@@ -1524,8 +1638,6 @@ export interface components {
             gotify_token?: string | null;
             /** Max History Tokens */
             max_history_tokens?: number | null;
-            /** Planning Template Note Id */
-            planning_template_note_id?: string | null;
             /** Chime Alert Sound Id */
             chime_alert_sound_id?: string | null;
             /** Lmstudio Chat Model */
@@ -2495,6 +2607,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TodayResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    history_days_history_days_get: {
+        parameters: {
+            query?: {
+                before?: string | null;
+                limit?: number;
+            };
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryDaysResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    history_reviews_history_reviews_get: {
+        parameters: {
+            query: {
+                kind: "weekly" | "monthly";
+            };
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Review"][];
                 };
             };
             /** @description Validation Error */

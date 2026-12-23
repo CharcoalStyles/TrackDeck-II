@@ -28,7 +28,7 @@ export default function ReflectionCards({ date, onSelectDate }: { date: string; 
     retry: false, // a day without a plan is a 404
     queryFn: async () => {
       const { data, error } = await api.GET('/reflection', { params: { query: { date } } })
-      if (error) throw new Error('No planning note found for this day.')
+      if (error) throw new Error('No plan found for this day.')
       return data
     },
   })

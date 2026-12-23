@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from utils import task_library_store, vault
+from utils import plans_store, task_library_store
 from utils.planning import order_tasks, parse_order_hint
 
 TASKS = [("Dishes", 20), ("Laundry", 30), ("Shower", 10), ("Study", 45)]
@@ -46,7 +46,7 @@ def test_order_tasks_does_not_mutate_input():
 
 @pytest.fixture
 def planning_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("VAULT_PATH", str(tmp_path / "vault"))
+    plans_store.init_db()
     task_library_store.init_db()
     return tmp_path
 
@@ -115,9 +115,8 @@ def test_run_now_saves_tasks_then_runs_the_day_planning_turn(planning_env, monke
     assert "Generate my schedule for 2026-10-23" in text
     assert "Shopping after lunch" in text and "Schedule window: 17:00 to 21:00" in text
     assert kwargs == {"thread_id": "day_planning:2026-10-23", "mode": "day_planning", "source": "dashboard"}
-    note = vault.parse_note(vault.planning_note_path("2026-10-23"))
-    assert "Dishes — Est: 20 mins" in vault.get_section(note.body, "Tasks")
-    assert "Work — 09:00 to 17:00" in vault.get_section(note.body, "Fixed Blocks")
+    assert plans_store.list_tasks("2026-10-23") == [{"task": "Dishes", "minutes": 20, "after": None}]
+    assert plans_store.list_fixed_blocks("2026-10-23") == [("Work", "09:00", "17:00")]
 
 
 def test_no_scheduled_plan_routes_remain():
@@ -170,15 +169,51 @@ def test_after_constraint_survives_shuffling():
             assert labels.index(dependent) > last_kitchen
 
 
-def test_after_suffix_round_trips_through_the_planning_note(planning_env):
+def test_a_task_saved_as_coming_after_another_is_scheduled_after_it(planning_env, monkeypatch):
     from agent.tools import planning
-    from utils.planning import parse_target_tasks, parse_task_dependencies
 
-    planning.save_planning_tasks("2026-11-05", [("Kitchen", 30), ("Bircher", 15, "Kitchen")])
-    note = vault.parse_note(vault.planning_note_path("2026-11-05"))
-    section = vault.get_section(note.body, "Tasks")
-    assert parse_target_tasks(section) == [("Kitchen", 30), ("Bircher", 15)]
-    assert parse_task_dependencies(section) == {"bircher": "kitchen"}
+    monkeypatch.setattr(planning, "get_events_in_range", lambda a, b: {"success": True, "events": []})
+    monkeypatch.setattr(planning, "create_or_update_event", lambda **kw: {"success": True})
+    monkeypatch.setattr(planning.reminders_store, "create_reminder", lambda *a, **k: None)
+    monkeypatch.setattr(planning.scheduler, "add_job", lambda *a, **k: None)
+    planning.save_planning_tasks("2026-11-05", [("Bircher", 15, " Kitchen "), ("Kitchen", 60, "")])
+    planning.generate_schedule_blocks.func(date="2026-11-05", start_time="09:00", end_time="18:00")
+    schedule = plans_store.get_plan("2026-11-05")["schedule"].splitlines()
+    tasks = [line.split(" ", 1)[1] for line in schedule if not line.endswith("Break")]
+    assert tasks[-1] == "Bircher" and all(t.startswith("Kitchen") for t in tasks[:-1])
+
+
+def test_generating_without_tasks_says_so(planning_env):
+    from agent.tools import planning
+
+    assert planning.generate_schedule_blocks.func(date="2026-11-05").startswith("No tasks")
+
+
+def test_last_weeks_reflections_reach_the_next_schedule(planning_env):
+    from agent.tools import planning
+
+    plans_store.save_reflection("2026-11-04", {"what_had_friction": "Too many switches"})
+    plans_store.save_reflection("2026-10-28", {"adjustments": "Too old to matter"})
+    plans_store.add_tasks("2026-11-03", [("Dishes", 20, None)])  # never reflected on
+    digest = planning._recent_reflections("2026-11-05")
+    assert "2026-11-04 — What had friction: Too many switches" in digest
+    assert "Too old" not in digest and "2026-11-03" not in digest
+
+
+def test_reflection_routes_keep_multiline_answers_and_list_the_day(planning_env):
+    from fastapi import HTTPException
+    from routes import reflection
+
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(reflection.get_reflection("2026-11-05", None))
+    assert e.value.status_code == 404
+    update = reflection.ReflectionUpdate(date="2026-11-05", what_worked_well="Short sprints\nMusic", adjustments=" ")
+    saved = asyncio.run(reflection.save_reflection(update, None))
+    assert saved == asyncio.run(reflection.get_reflection("2026-11-05", None))
+    assert saved["what_worked_well"] == "Short sprints\nMusic" and saved["adjustments"] is None
+    assert asyncio.run(reflection.list_reflection_history(None)) == [
+        {"date": "2026-11-05", "title": "Planning — 2026-11-05", "has_reflection": True}
+    ]
 
 
 def test_window_always_sent_with_defaults_for_a_missing_bound(planning_env):

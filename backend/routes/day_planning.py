@@ -2,10 +2,10 @@
 routes/day_planning.py
 -----------------------
 Day planning is ad hoc: the Day Planning page saves a day's tasks and fixed
-blocks straight into its planning note (no agent turn, see
+blocks straight into its plan (no agent turn, see
 agent/tools/planning.py's save_planning_tasks/save_fixed_blocks), then one
 button runs the day_planning agent turn that builds the schedule around the
-calendar. Nothing is queued or stored besides the note itself.
+calendar. Nothing is queued or stored besides the plan itself.
 """
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def build_run_message(body: DayPlanRun) -> str:
     window_block = f"\n\nSchedule window: {start} to {end}"
     return (
         f"Generate my schedule for {body.date} from the tasks already saved in its "
-        f"planning note.{notes_block}{window_block}"
+        f"plan.{notes_block}{window_block}"
     )
 
 

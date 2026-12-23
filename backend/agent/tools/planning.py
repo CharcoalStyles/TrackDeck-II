@@ -1,9 +1,9 @@
 """
 agent/tools/planning.py
 ------------------------
-Tools for the Sunday/Saturday task-planning note: capturing tasks and
-turning that list into a timeline of sprint/break blocks merged around
-the day's actual calendar events.
+Tools for day planning: capturing a day's tasks (utils/plans_store.py) and
+turning that list into a timeline of sprint/break blocks merged around the
+day's actual calendar events.
 
 add_planning_task is deliberately a single-item tool — a voice brain-dump
 of several tasks ("25 min dishes, 30 min laundry...") is handled by the
@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from apscheduler.triggers.date import DateTrigger
@@ -31,27 +31,18 @@ from langchain_core.tools import tool
 from agent.scheduler import scheduler
 from agent.settings import settings
 from jobs.reminders import fire_reminder
-from utils import reminders_store, task_library_store, vault
+from utils import plans_store, reminders_store, task_library_store
 from utils.caldav_client import create_or_update_event, delete_event, get_events_in_range
 from utils.datetime import parse_local_datetime, text_to_utc
 from utils.planning import (
-    REFLECTION_SECTION_HEADING,
     compute_schedule_blocks,
     format_reflection_digest,
-    format_schedule_section,
+    format_schedule,
     occupied_from_calendar_events,
     order_tasks,
-    parse_fixed_blocks,
     parse_order_hint,
-    parse_task_dependencies,
-    parse_reflection_section,
-    parse_target_tasks,
     reflection_is_filled,
 )
-
-TASKS_SECTION = "Tasks"
-FIXED_BLOCKS_SECTION = "Fixed Blocks"
-SCHEDULE_SECTION = "Generated Schedule & Sprints"
 
 # Chunk and break sizes for a generated day: long tasks are split into
 # 15-25 minute sprints with 5-15 minute breaks, in shuffled order.
@@ -64,15 +55,9 @@ BREAK_RANGE = (5, 15)
 RECENT_REFLECTION_DAYS = 7
 RECENT_REFLECTION_LIMIT = 5
 
-# Guards the read-modify-write on a planning note: add_planning_task is
-# designed to be called several times in one turn (once per task), and
-# LangGraph's ToolNode runs same-turn tool calls concurrently — without
-# this, two concurrent calls for the same date can both read the note
-# before either writes, and the second write silently drops the first
-# call's task. One global lock rather than a per-date registry: this app
-# is single-user/single-process, so the only real contention is a
-# handful of same-turn tool calls, not enough to justify finer locking.
-_planning_note_lock = threading.Lock()
+# One schedule build at a time: LangGraph runs same-turn tool calls
+# concurrently, and two builds would each clear and refill the same day.
+_generate_lock = threading.Lock()
 
 
 def _resolve_date_str(date_str: Optional[str]) -> str:
@@ -87,57 +72,32 @@ def _recent_reflections(before_date_str: str, days: int = RECENT_REFLECTION_DAYS
     return value — see that function's docstring for why this rides in
     the tool result rather than a separate call/system-prompt addition."""
     cutoff_date = datetime.strptime(before_date_str, "%Y-%m-%d").date()
-    entries = []
-    for item in vault.list_planning_notes():
-        if item["date"] >= before_date_str:
-            continue
-        note_date = datetime.strptime(item["date"], "%Y-%m-%d").date()
-        if (cutoff_date - note_date).days > days:
-            continue
-        note = vault.parse_note(vault.planning_note_path(item["date"]))
-        if note is None:
-            continue
-        values = parse_reflection_section(vault.get_section(note.body, REFLECTION_SECTION_HEADING))
-        if reflection_is_filled(values):
-            entries.append((item["date"], values))
-
-    entries.sort(key=lambda e: e[0], reverse=True)
+    oldest = (datetime.strptime(before_date_str, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
+    entries = [
+        (plan["date"], plan)
+        for plan in plans_store.list_plans()
+        if oldest <= plan["date"] < before_date_str and reflection_is_filled(plan)
+    ]
     return format_reflection_digest(entries[:RECENT_REFLECTION_LIMIT])
 
 
 def save_planning_tasks(date_str: str, tasks: list[tuple]) -> None:
-    """Append one or more (task, duration_minutes[, after]) tasks to a day's
-    planning note's Tasks section — the LLM-free core of
-    add_planning_task, also called directly by routes/day_planning.py so
-    the dashboard's "Plan my day" form can save a whole plan's tasks
-    without spending an agent turn on it."""
-    with _planning_note_lock:
-        note = vault.get_or_create_planning_note(date_str, settings.planning_template_note_id)
-        for task, duration_minutes, *rest in tasks:
-            after = f" — after {rest[0].strip()}" if rest and rest[0] and rest[0].strip() else ""
-            note.body = vault.append_to_section(
-                note.body, TASKS_SECTION, f"- [ ] {task.strip()} — Est: {duration_minutes} mins{after}"
-            )
-        note.updated = vault.now_iso()
-        vault.write_note_atomic(note.path, vault.serialize_note(note))
+    """Add one or more (task, duration_minutes[, after]) tasks to a day's
+    plan — the LLM-free core of add_planning_task, also called directly by
+    routes/day_planning.py so the dashboard's "Plan my day" form can save a
+    whole plan's tasks without spending an agent turn on it."""
+    plans_store.add_tasks(
+        date_str,
+        [(task.strip(), minutes, ((rest[0] if rest else None) or "").strip() or None) for task, minutes, *rest in tasks],
+    )
 
 
 def save_fixed_blocks(date_str: str, blocks: list[tuple[str, str, str]]) -> None:
-    """Append one or more (name, start "HH:MM", end "HH:MM") fixed
-    blocks to a day's planning note's Fixed Blocks section — time
-    already spoken for (e.g. "Work, 09:00-17:00") that
-    generate_schedule_blocks treats as occupied on top of the day's
-    real calendar events, and materializes onto the calendar itself if
-    not already there. LLM-free, same reasoning as save_planning_tasks;
-    called directly by routes/day_planning.py."""
-    with _planning_note_lock:
-        note = vault.get_or_create_planning_note(date_str, settings.planning_template_note_id)
-        for name, start_time, end_time in blocks:
-            note.body = vault.append_to_section(
-                note.body, FIXED_BLOCKS_SECTION, f"- [ ] {name.strip()} — {start_time} to {end_time}"
-            )
-        note.updated = vault.now_iso()
-        vault.write_note_atomic(note.path, vault.serialize_note(note))
+    """Add one or more (name, start "HH:MM", end "HH:MM") fixed blocks to a
+    day's plan — time already spoken for (e.g. "Work, 09:00-17:00") that
+    generate_schedule_blocks treats as occupied on top of the day's real
+    calendar events, and puts on the calendar itself if not already there."""
+    plans_store.add_fixed_blocks(date_str, [(name.strip(), start, end) for name, start, end in blocks])
 
 
 def _schedule_reminder(message: str, due: datetime, event_uid: Optional[str]) -> None:
@@ -157,7 +117,7 @@ def _schedule_reminder(message: str, due: datetime, event_uid: Optional[str]) ->
 
 @tool
 def add_planning_task(task: str, duration_minutes: int, date: Optional[str] = None) -> str:
-    """Add one task with a time estimate to a day's planning note, for
+    """Add one task with a time estimate to a day's plan, for
     generate_schedule_blocks to arrange later. If the user lists several
     tasks at once, call this once per task, not a combined call.
 
@@ -170,16 +130,16 @@ def add_planning_task(task: str, duration_minutes: int, date: Optional[str] = No
     """
     date_str = _resolve_date_str(date)
     save_planning_tasks(date_str, [(task, duration_minutes)])
-    return f"Added '{task}' ({duration_minutes} mins) to the {date_str} planning note."
+    return f"Added '{task}' ({duration_minutes} mins) to the {date_str} plan."
 
 
 @tool
 def generate_schedule_blocks(
     date: Optional[str] = None, start_time: Optional[str] = None, end_time: Optional[str] = None
 ) -> str:
-    """Build a day's schedule: reads the planning note's tasks, merges
+    """Build a day's schedule: reads the day's planned tasks, merges
     them around that day's calendar events with breaks between sprints,
-    writes the timeline into the note, creates a calendar event per
+    saves the timeline, creates a calendar event per
     block, and schedules an end-of-block reminder for each. Also returns
     a digest of the past week's filled-in "End of Day Reflection"
     entries, if any — factor that feedback into how you talk about the
@@ -194,20 +154,11 @@ def generate_schedule_blocks(
             bedtime setting.
     """
     date_str = _resolve_date_str(date)
-    # Held across the whole read...write round trip (including the CalDAV
-    # lookup in between), not just the individual read/write calls — same
-    # race add_planning_task's lock guards against, and splitting it into
-    # two shorter critical sections would just let a concurrent
-    # add_planning_task call sneak in between and get overwritten by this
-    # function's stale note.body when it finally writes.
-    with _planning_note_lock:
-        note = vault.get_or_create_planning_note(date_str, settings.planning_template_note_id)
-        tasks = parse_target_tasks(vault.get_section(note.body, TASKS_SECTION) or "")
-        if not tasks:
-            return (
-                f"No unchecked tasks with time estimates found in the {date_str} "
-                f"planning note's '{TASKS_SECTION}' section."
-            )
+    with _generate_lock:
+        planned = plans_store.list_tasks(date_str)
+        if not planned:
+            return f"No tasks with time estimates have been added for {date_str}."
+        tasks = [(t["task"], t["minutes"]) for t in planned]
 
         tz = settings.zoneinfo()
         day_start_utc = text_to_utc(f"{date_str} 00:00:00")
@@ -233,7 +184,7 @@ def generate_schedule_blocks(
         # there yet (matched by summary+start, so re-generating/editing
         # a plan doesn't create duplicates), then fold its interval into
         # `occupied` so compute_schedule_blocks never places a task over it.
-        fixed_blocks = parse_fixed_blocks(vault.get_section(note.body, FIXED_BLOCKS_SECTION) or "")
+        fixed_blocks = plans_store.list_fixed_blocks(date_str)
         existing_by_summary_start = {
             (event.get("summary"), event.get("start")) for event in events
         }
@@ -256,7 +207,7 @@ def generate_schedule_blocks(
 
         hints = task_library_store.hints_by_label()
         tasks = order_tasks(tasks, hints)
-        after = parse_task_dependencies(vault.get_section(note.body, TASKS_SECTION) or "")
+        after = {t["task"].lower(): t["after"].lower() for t in planned if t["after"]}
         for label, _ in tasks:
             parsed = parse_order_hint(hints.get(label.strip().lower()))
             if parsed:
@@ -270,9 +221,7 @@ def generate_schedule_blocks(
             chunk_range=CHUNK_RANGE, break_range=BREAK_RANGE, shuffle=True, after=after,
         )
 
-        note.body = vault.replace_section(note.body, SCHEDULE_SECTION, format_schedule_section(blocks, unscheduled))
-        note.updated = vault.now_iso()
-        vault.write_note_atomic(note.path, vault.serialize_note(note))
+        plans_store.save_schedule(date_str, format_schedule(blocks, unscheduled))
 
     # Breaks get calendar events too, not just tasks — the device-side
     # active/next view (and interval-chime reminders below) reads the

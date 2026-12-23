@@ -1,9 +1,9 @@
 """
 utils/db.py
 -----------
-The app's one database, data/app.db: settings, reminders, check-in
-scheduling, the task library, alert-sound metadata, device state and errors,
-and the writer log, one table (or two) per store module. LangGraph's thread
+The app's one database, data/app.db: captures, check-ins, day plans, reviews,
+reminders, settings, the task library, alert-sound metadata, device state and
+errors, and the writer log, each owned by one store module. LangGraph's thread
 checkpoints stay in their own memory.db because they are disposable
 (reset_knowledge.sh deletes that file).
 

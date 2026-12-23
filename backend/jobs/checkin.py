@@ -46,7 +46,7 @@ from apscheduler.triggers.date import DateTrigger
 from agent.checkin_prompts import FALLBACK_CATEGORY, PROMPTS
 from agent.scheduler import scheduler
 from agent.settings import settings
-from utils import checkin_log, checkins_store
+from utils import checkins_store
 from utils.notify import notify_error, send_gotify
 
 logger = logging.getLogger(__name__)
@@ -124,7 +124,7 @@ def _checkin_click_url(checkin: dict) -> str | None:
 
 async def answer_checkin(checkin_id: str, text: str) -> bool:
     """Resolve a check-in by recording `text` (typed or transcribed) as the
-    user's answer in the vault's Check-ins/ file. No agent turn runs.
+    user's answer. No agent turn runs.
     Shared by every reply path (device voice, magic-link voice, magic-link
     text). Returns False if checkin_id is stale/unresolvable (unknown,
     already resolved, or never fired) so an *authenticated* caller can fall
@@ -263,21 +263,12 @@ async def _schedule_next(resolved: dict, outcome: str) -> None:
 async def resolve_checkin(checkin_id: str, outcome: str, answer: str | None = None) -> None:
     """outcome: 'answered' | 'skipped' | 'expired'. Called from
     answer_checkin (answered), main.py's skip endpoint (skipped), and
-    expire_checkin (expired). Also records the check-in in the vault's
-    Check-ins/ file for its day (utils/checkin_log.py)."""
+    expire_checkin (expired)."""
     checkin = await asyncio.to_thread(checkins_store.get_checkin, checkin_id)
     if checkin is None or checkin["status"] != "pending":
         return  # already resolved elsewhere — don't double-schedule
-    resolved_at = int(time.time())
-    await asyncio.to_thread(checkins_store.mark_resolved, checkin_id, outcome, resolved_at)
-    try:
-        local_dt = datetime.fromtimestamp(checkin["fired_at"] or resolved_at, settings.zoneinfo())
-        await asyncio.to_thread(
-            checkin_log.append_entry, checkin_id, local_dt, outcome, checkin["prompt_text"], answer
-        )
-    except Exception as e:
-        logger.error("Check-in %s resolved but could not be written to the vault: %s", checkin_id, e)
-        notify_error(f"Check-in vault write failed ({checkin_id})", e)
+    answer = (answer or "").strip() or None
+    await asyncio.to_thread(checkins_store.mark_resolved, checkin_id, outcome, int(time.time()), answer)
     try:
         scheduler.remove_job(f"checkin_expire:{checkin_id}")
     except JobLookupError:

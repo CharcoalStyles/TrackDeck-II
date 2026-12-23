@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 trackdeck v2 is a self-hosted day-organiser: it keeps your calendar and reminders, catches
 passing thoughts, nudges you with short check-ins, and writes you a morning message, an evening
 message and weekly and monthly reviews. FastAPI + LangGraph on the backend, local LLMs through
-LM Studio, an Obsidian vault (synced with Syncthing) for everything you would want to keep, and a
+LM Studio, one SQLite database (`data/app.db`) for everything you would want to keep, and a
 push-to-talk ESP32-S3 as the primary hardware interface, with a browser dashboard as a full
 alternative.
 
@@ -18,11 +18,12 @@ more reasoning than a step needs.
 This is the `backend/` folder of the TrackDeck-II monorepo (dashboard in `../dashboard/`, firmware
 in `../firmware/`, Docker files at the root). It was carried over from the old TRACKdeck repo's
 `podcast` branch, minus the podcast, Piper text-to-speech and the Radicale UI proxy. Phase 1 of the
-rebuild then cut web search, page fetching, MCP servers and thread keywords.
+rebuild then cut web search, page fetching, MCP servers and thread keywords, and the Obsidian vault
+and Syncthing went after it.
 
 v2 was built by subtraction from v1 (tag `v1-final`): the profile / About Me / onboarding /
 learning-mode system, Chroma recall, the daily digest, the vault watcher and Inbox, OpenRouter /
-Gemini providers and the LoRA tool model are gone. Don't reintroduce them.
+Gemini providers, the LoRA tool model and markdown files as storage are gone. Don't reintroduce them.
 
 ```
 ESP32-S3 (push-to-talk) ──┐
@@ -35,8 +36,6 @@ Browser dashboard ─────────┘         │                    
                                check-ins, calendar sync)
                                       │
                                       ├──> Gotify (push)  └──> SMTP (email copy of the messages)
-
-Obsidian vault (./data/vault) <──sync──> Syncthing <──sync──> your other devices
 ```
 
 `README.md` has the fuller feature writeup; this file covers what is load-bearing and adds nothing
@@ -74,47 +73,49 @@ cd ../dashboard && npm run dev
 # Regenerate the typed API client after any route/model change (needs uvicorn running):
 cd ../dashboard && npm run gen:types
 
-# From the repo root: bundled services during dev
-docker compose --env-file .env.docker up syncthing caldav -d
+# From the repo root: the bundled calendar during dev
+docker compose --env-file .env.docker up caldav -d
 
 # From the repo root: full stack (--env-file is required for the host port mappings, or
 # export COMPOSE_ENV_FILES=.env.docker once instead)
 ./setup.sh
 docker compose --env-file .env.docker up --build
 
-# From the repo root: wipe thread checkpoints and raw recordings; vault, settings and logs preserved
-./reset_knowledge.sh [--vault] [--dry-run]
+# From the repo root: wipe thread checkpoints and raw recordings; app.db and logs preserved
+./reset_knowledge.sh [--dry-run]
 
 uv add <package>
 ```
 
-`docker-compose.yml` runs three containers: the app, Syncthing and Radicale (CalDAV). LM Studio,
+`docker-compose.yml` runs two containers: the app and Radicale (CalDAV). LM Studio,
 Gotify and the mail provider are external.
 
-Always sandbox `VAULT_PATH`, `EVENT_LOG_DIR` and the working directory before booting `main:app`
+Always sandbox `EVENT_LOG_DIR` and the working directory before booting `main:app`
 for a test: stores resolve `data/<name>` relative to cwd and would otherwise touch live data.
 
-## Where state lives (portability rule)
-
-Deleting a database must lose only transient state, never content.
+## Where state lives
 
 | Content | Home |
 |---|---|
-| Captures | `Daily Notes/YYYY-MM-DD.md`, checklist lines `- [ ] HH:MM text 📅 YYYY-MM-DD ^id` (the due day is optional) |
-| Check-in answers | `Check-ins/YYYY-MM-DD.md`, one file per day (`utils/checkin_log.py`) |
-| Reviews | `Reviews/Daily/`, `Reviews/Weekly/`, `Reviews/Monthly/` (`utils/reviews.py`) |
-| Planning notes | `planning-YYYY-MM-DD.md` at the vault root (`utils/vault.py`, `agent/tools/planning.py`) |
+| Captures | `captures` table (`utils/captures_store.py`) |
+| Check-ins and their answers | `checkins` table (`utils/checkins_store.py`) |
+| Day plans and reflections | `plans`, `plan_tasks`, `plan_fixed_blocks` tables (`utils/plans_store.py`) |
+| Daily, weekly, monthly reviews | `reviews` table (`utils/reviews.py`) |
 | What happened and from where | `data/logs/events-YYYY-MM.jsonl` (`utils/event_log.py`) |
 | Calendar | CalDAV (Radicale) |
 
-There are two databases, both holding transient or configuration state only. `data/app.db`
-(`utils/db.py`) has one store module per concern: settings, reminders, the task library, check-in
-scheduling, alert sounds, device state, device errors and the writer log. `data/memory.db` is
-LangGraph's thread checkpoints, separate so it can be wiped on its own. `tests/conftest.py` points
-every test at its own empty `app.db`.
+`data/app.db` (`utils/db.py`) holds content as well as configuration, so it is never disposable. It
+has one store module per concern; besides the ones above: settings, reminders, the task library, alert
+sounds, device state, device errors and the writer log. A new column on an existing table needs an
+`ALTER TABLE` in that store's `init_db` (see `checkins_store`). `data/memory.db` is LangGraph's thread
+checkpoints, separate so it can be wiped on its own. `tests/conftest.py` points
+every test at its own `app.db`; the test calls `init_db()` on the stores it uses.
 
-Context for the scheduled messages and reviews is gathered by ordinary code that reads files by
-date range (`utils/day_context.py`) and is handed to the writer. Never make that a tool.
+`import_vault.py` is a one-off that copies an old vault folder into `app.db`. Delete it, and its test,
+once no install still has one to import.
+
+Context for the scheduled messages and reviews is gathered by ordinary code that reads the
+database by date range (`utils/day_context.py`) and is handed to the writer. Never make that a tool.
 
 ## Event log
 
@@ -192,11 +193,11 @@ when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `mon
   `utils/morning_context.py` gathers the snapshot once per day.
 - **Evening** (`jobs/evening.py`, `evening_time`) — not a recap (the assistant can't know what you
   did). Built entirely by code, no model call: bedtime, unticked captures, tomorrow. Check-in
-  answers are deliberately not in it. Optionally saved to `Reviews/Daily/` (`daily_commentary`, default on). Also sweeps
+  answers are deliberately not in it. Optionally saved as a daily review (`daily_commentary`, default on). Also sweeps
   threads, stale thread locks and old recordings, even if the message failed.
 - **Weekly review** (`jobs/reviews.py`, Sunday `weekly_review_time`) and **monthly review**
-  (`monthly_review_timing` = `last_evening` or `first_morning`) — written by the writer from files
-  read by date range, saved under `Reviews/`, pushed shortened and emailed in full.
+  (`monthly_review_timing` = `last_evening` or `first_morning`) — written by the writer from what was
+  recorded in that period, saved in the `reviews` table, pushed shortened and emailed in full.
 - **Due captures** (`jobs/captures_due.py`, 12:00) — one push for unticked captures due today;
   silent when there are none.
 - **Bedtime** (`jobs/bedtime.py`) — fixed Gotify nudge at `bedtime`.
@@ -211,8 +212,8 @@ when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `mon
 - **Calendar reminder sync** (`jobs/calendar_sync.py`) — CalDAV has no push, so poll every
   `calendar_sync_interval_minutes` plus at startup. The event's own `VALARM` is the opt-in; keyed
   by event UID. Only a UTC (`Z`) `DTSTART` is understood; floating/TZID starts are skipped.
-- **Day planning** is ad hoc: `routes/day_planning.py` `POST /day-plans/run` saves the tasks into a
-  planning note and runs a `day_planning` agent turn. `utils/planning.py` orders tasks from
+- **Day planning** is ad hoc: `routes/day_planning.py` `POST /day-plans/run` saves the tasks into that
+  day's plan (`utils/plans_store.py`) and runs a `day_planning` agent turn. `utils/planning.py` orders tasks from
   task-library order hints ("before X" / "after Y").
 
 Notifications: `utils/notify.py` (Gotify) and `utils/mailer.py` (SMTP), blocking calls through
@@ -244,7 +245,7 @@ reminders and bedtime, 8 for errors.
 - **Dashboard** (`../dashboard/`) — React + TypeScript SPA (Vite, Tailwind, TanStack Query,
   react-router) served from `DASHBOARD_DIST` (default `../dashboard/dist`) by `main.py`'s `serve_spa` catch-all (registered last). Pages:
   Home (Today pane with day navigation + Captures), Chat (tiny), Reminders, Day planning (with the
-  end-of-day reflection), Settings (with alert sounds) and Admin (`routes/admin.py`: run a job now,
+  end-of-day reflection), History (read-only, `routes/history.py`), Settings (with alert sounds) and Admin (`routes/admin.py`: run a job now,
   device telemetry, device errors, writer log). `/captures` and `/reflection` redirect.
   `src/api/schema.ts` is generated from the live OpenAPI schema; `static/checkin.html` is the one
   page kept outside the SPA (magic link, no session).
@@ -266,10 +267,10 @@ agent/
   tools/                   calendar, alerts, planning, weather, jot, checkin, all_tools
 jobs/                      morning, evening, reviews, bedtime, reminders, calendar_sync, checkin,
                            day_start, device_sync, captures_due, common (deliver/write helpers)
-utils/                     vault, daily_notes, morning_context, checkin_log, reviews, day_context, event_log,
+utils/                     captures_store, plans_store, reviews, history, morning_context, day_context, event_log,
                            planning, due_dates, caldav_client, datetime, db (app.db), *_store.py, notify, mailer,
                            llm_client, lmstudio_client, transcription, writer_log
-routes/                    today, captures, calendar_events, day_planning, task_library,
+routes/                    today, history, captures, calendar_events, day_planning, task_library,
                            reflection, alert_sounds, transcribe, admin
 static/                    checkin.html + theme.css + voiceInput.js
 tests/                     pytest suite
@@ -288,7 +289,7 @@ from `backend/`; a `backend/.env` would shadow it); Docker reads the root `.env.
 - **Gotify / SMTP / email** — `GOTIFY_URL`, `GOTIFY_TOKEN`, `PUBLIC_BASE_URL`, `EMAIL_TO` are
   first-run seeds; the settings table owns them afterwards. `GOTIFY_TOKEN` is never
   echoed back (`gotify_token_set`). SMTP is env-only.
-- **Paths** — `VAULT_PATH`, `EVENT_LOG_DIR`.
+- **Paths** — `EVENT_LOG_DIR`.
 - **Auth** — `API_TOKEN` (hardware and scripts: `/voice`, `/device/*`; also accepted
   on every dashboard route), `DASHBOARD_PASSWORD`, `SESSION_SECRET_KEY`, `SESSION_COOKIE_SECURE`,
   `SESSION_MAX_AGE_DAYS`, `SESSION_IDLE_TIMEOUT_DAYS`. Kept separate on purpose so rotating the
@@ -301,7 +302,7 @@ from `backend/`; a `backend/.env` would shadow it); Docker reads the root `.env.
   `monthly_review_timing`, `monthly_review_evening_time`, `monthly_review_morning_time`,
   `daily_commentary`, `weather_enabled`, `calendar_sync_interval_minutes`,
   `device_poll_interval_seconds`, `max_history_tokens`, `email_to`, `public_base_url`, `gotify_url`,
-  `gotify_token`, `planning_template_note_id`, `chime_alert_sound_id`,
+  `gotify_token`, `chime_alert_sound_id`,
   `lmstudio_chat_model`, `lmstudio_writer_model`. See `agent/settings.py` for bounds and which
   changes reschedule a job.
 

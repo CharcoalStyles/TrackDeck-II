@@ -1,12 +1,10 @@
 """
 utils/planning.py
 ------------------
-Pure functions for the Sunday/Saturday task-planning note: parsing the
-"## Tasks" checklist, merging it with the day's calendar into a timeline
-of sprint/break blocks, and the read/write format for the "## Generated
-Schedule & Sprints" / "## End of Day Reflection" sections. No I/O here —
-vault reads/writes live in utils/vault.py, CalDAV reads in
-utils/caldav_client.py; agent/tools/planning.py wires them together.
+Pure functions for day planning: merging a day's tasks with its calendar into
+a timeline of sprint/break blocks, and formatting the schedule and past
+reflections as text. No I/O here: storage lives in utils/plans_store.py, CalDAV
+reads in utils/caldav_client.py; agent/tools/planning.py wires them together.
 """
 from __future__ import annotations
 
@@ -17,69 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-TASK_LINE = re.compile(
-    r"^-\s*\[ \]\s*(?:Task\s*\d+:\s*)?(?P<task>.+?)\s*[-—]+\s*Est:?\s*(?P<minutes>\d+)\s*min",
-    re.IGNORECASE,
-)
-
-# Optional trailing "— after Clean kitchen" on a task line: the task must come
-# after every chunk of the named task.
-TASK_AFTER = re.compile(r"[-—]+\s*after\s+(?P<ref>\S.*?)\s*$", re.IGNORECASE)
-
-# Matches "- [ ] Work — 09:00 to 17:00" style lines in a "## Fixed Blocks"
-# section — a name plus an already-occupied HH:MM-HH:MM window, as
-# opposed to TASK_LINE's name-plus-duration shape.
-FIXED_BLOCK_LINE = re.compile(
-    r"^-\s*\[ \]\s*(?P<name>.+?)\s*[-—]+\s*(?P<start>\d{1,2}:\d{2})\s*to\s*(?P<end>\d{1,2}:\d{2})",
-    re.IGNORECASE,
-)
-
-# Matches the template's own "(5-10 min)" break guidance: a short sprint
-# gets a short break, a longer one gets more recovery time. Not a
-# setting — see compute_schedule_blocks' ponytail note.
+# A short sprint gets a short break, a longer one gets more recovery time.
+# Not a setting — see compute_schedule_blocks' ponytail note.
 SHORT_BREAK_MINUTES = 5
 LONG_BREAK_MINUTES = 10
 LONG_TASK_THRESHOLD_MINUTES = 25
-
-
-def parse_target_tasks(section_text: str) -> list[tuple[str, int]]:
-    """Extracts (description, minutes) from a "## Tasks" section's
-    checklist lines. Checked-off ("- [x]") and unparseable lines are
-    silently skipped rather than guessed at."""
-    tasks = []
-    for line in section_text.splitlines():
-        match = TASK_LINE.match(line.strip())
-        if match:
-            tasks.append((match.group("task").strip(), int(match.group("minutes"))))
-    return tasks
-
-
-def parse_task_dependencies(section_text: str) -> dict[str, str]:
-    """{task label (lower-case): label it must come after (lower-case)} from
-    "— after X" suffixes on a "## Tasks" section's checklist lines."""
-    deps = {}
-    for line in section_text.splitlines():
-        line = line.strip()
-        match = TASK_LINE.match(line)
-        after = TASK_AFTER.search(line[match.end():]) if match else None
-        if match and after:
-            deps[match.group("task").strip().lower()] = after.group("ref").strip().lower()
-    return deps
-
-
-def parse_fixed_blocks(section_text: str) -> list[tuple[str, str, str]]:
-    """Extracts (name, start "HH:MM", end "HH:MM") from a "## Fixed
-    Blocks" section's checklist lines — time already spoken for (e.g.
-    "Work — 09:00 to 17:00") that the scheduler should treat as occupied
-    on top of the day's real calendar events. Checked-off and
-    unparseable lines are silently skipped, same convention as
-    parse_target_tasks."""
-    blocks = []
-    for line in section_text.splitlines():
-        match = FIXED_BLOCK_LINE.match(line.strip())
-        if match:
-            blocks.append((match.group("name").strip(), match.group("start"), match.group("end")))
-    return blocks
 
 
 @dataclass
@@ -295,29 +235,22 @@ def _parse_utc_ics(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def format_schedule_section(blocks: list[Block], unscheduled: list[str]) -> str:
+def format_schedule(blocks: list[Block], unscheduled: list[str]) -> str:
     if not blocks and not unscheduled:
-        return "*(No tasks to schedule yet — add some to the Tasks section above.)*"
+        return "No tasks to schedule yet."
 
     lines = []
     for block in blocks:
-        label = f" {block.label}" if block.kind == "task" else ""
-        kind = "Block" if block.kind == "task" else "Break"
-        lines.append(f"- [ ] {kind}: {block.start.strftime('%H:%M')}–{block.end.strftime('%H:%M')}{label}")
+        lines.append(f"{block.start:%H:%M}–{block.end:%H:%M} {block.label}")
 
     if unscheduled:
         lines.append("")
-        lines.append("**Couldn't fit today:** " + ", ".join(unscheduled))
+        lines.append("Couldn't fit today: " + ", ".join(unscheduled))
 
     return "\n".join(lines)
 
 
-# Heading name for the reflection section — the one source of truth so
-# routes/reflection.py and agent/tools/planning.py don't each redefine it.
-REFLECTION_SECTION_HEADING = "End of Day Reflection"
-
-# (field key, note bullet label) — order controls both display and
-# read/write round-tripping through the "## End of Day Reflection" section.
+# (field key, label) — the plans table's reflection columns, in display order.
 REFLECTION_FIELDS: list[tuple[str, str]] = [
     ("energy_rating", "Energy & Mood (1-10)"),
     ("what_worked_well", "What worked well"),
@@ -326,36 +259,16 @@ REFLECTION_FIELDS: list[tuple[str, str]] = [
 ]
 
 
-def parse_reflection_section(section_text: Optional[str]) -> dict[str, Optional[str]]:
-    values: dict[str, Optional[str]] = {key: None for key, _ in REFLECTION_FIELDS}
-    if not section_text:
-        return values
-    for line in section_text.splitlines():
-        match = re.match(r"^-\s*\*\*(?P<label>[^*]+)\*\*:\s*(?P<value>.*)$", line.strip())
-        if not match:
-            continue
-        label = match.group("label").strip().lower()
-        value = match.group("value").strip() or None
-        for key, field_label in REFLECTION_FIELDS:
-            if field_label.lower() == label:
-                values[key] = value
-    return values
-
-
-def format_reflection_section(values: dict[str, Optional[str]]) -> str:
-    return "\n".join(f"- **{label}**: {values.get(key) or ''}" for key, label in REFLECTION_FIELDS)
-
-
 def reflection_is_filled(values: dict[str, Optional[str]]) -> bool:
     """True if the user actually filled in at least one reflection field —
-    an empty/never-visited reflection section shouldn't count as history."""
+    a day whose reflection was never written shouldn't count as history."""
     return any(values.get(key) for key, _ in REFLECTION_FIELDS)
 
 
 def format_reflection_digest(entries: list[tuple[str, dict[str, Optional[str]]]]) -> str:
     """Format past days' filled-in reflections into a short digest for
     generate_schedule_blocks to surface back to the LLM. `entries` is
-    (date_str, parsed_reflection_values) pairs, already filtered to ones
+    (date_str, plan row) pairs, already filtered to ones
     reflection_is_filled — most recent first. Returns "" for an empty
     list so callers can unconditionally append the result."""
     if not entries:

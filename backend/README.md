@@ -3,12 +3,12 @@
 A self-hosted day-organiser. It keeps your calendar and reminders, catches passing thoughts as
 you speak them, asks a few short reflective questions across the day, and writes you a morning
 message, an evening message and weekly and monthly reviews. Everything runs locally: FastAPI and
-LangGraph on a Mac Mini, local models through LM Studio, an Obsidian vault as the notes system,
+LangGraph on a Mac Mini, local models through LM Studio, one SQLite database for everything it keeps,
 Radicale as the calendar, and a push-to-talk ESP32-S3 as the primary hardware interface. A browser
 dashboard does everything the device does, for anyone without the hardware.
 
 This is v2, built from v1 (tag `v1-final`) by subtraction. The profile and onboarding system,
-vector recall, the daily digest, the vault watcher and hosted-model providers are gone.
+vector recall, the daily digest, the Obsidian vault and hosted-model providers are gone.
 
 ```
 ESP32-S3 (push-to-talk) ──┐
@@ -22,14 +22,13 @@ Browser dashboard ─────────┘         │                    
                                       │
                                       ├──> Gotify (push)  └──> SMTP (email copy)
 
-Obsidian vault (./data/vault) <──sync──> Syncthing <──sync──> your other devices
 Radicale (CalDAV) <──────────────────────────────────────── your phone / Thunderbird
 ```
 
 ## What it does
 
-- **Captures.** Say or type something to remember. The tool model saves it as a line in today's
-  `Daily Notes/` file. If a one-shot or voice turn ends without any tool being chosen, the words are
+- **Captures.** Say or type something to remember. The tool model saves it to today's
+  capture list. If a one-shot or voice turn ends without any tool being chosen, the words are
   saved anyway ("Saved to today's captures."), so nothing spoken is lost. Captures can be ticked
   off, edited, deleted, or converted into a calendar event or reminder from the dashboard. One with a
   deadline in it ("pick up nappies before the end of the week") gets a due day: it shows on the
@@ -41,8 +40,8 @@ Radicale (CalDAV) <────────────────────�
   my dentist appointment". One-off; a recurring need is a calendar event. Pending reminders survive
   restarts; anything overdue fires immediately.
 - **Check-ins.** Short reflective prompts at random times between `checkin_start_time`
-  and `latest_checkin_time`, answered on the device, by magic link or in the dashboard. Answers are
-  stored in the vault.
+  and `latest_checkin_time`, answered on the device, by magic link or in the dashboard. Answers can
+  be read back on the History page.
 - **Day planning.** Give it a list of tasks and the hours you have; it builds schedule blocks
   around your fixed commitments. Ad hoc, run when you want it (the dashboard's Day planning page).
 - **Messages.** A morning day-ahead message, an evening message, a Sunday weekly review and a
@@ -51,7 +50,7 @@ Radicale (CalDAV) <────────────────────�
 
 ### The messages
 
-All context for these is gathered by ordinary code that reads vault files by date range
+All context for these is gathered by ordinary code that reads the database by date range
 (`utils/day_context.py`), never by tools; the writer model only ever sees what it is handed.
 
 | Message | When | Contents |
@@ -63,23 +62,20 @@ All context for these is gathered by ordinary code that reads vault files by dat
 
 The evening message is also the nightly housekeeping run: it ends the current thread and clears
 stale thread locks and old raw voice recordings, even when the message itself failed. With
-`daily_commentary` on (the default) its text is saved to `Reviews/Daily/`. Reviews are saved under
-`Reviews/Weekly/` and `Reviews/Monthly/`; Gotify gets a shortened version, email the full text.
+`daily_commentary` on (the default) its text is saved too. The History page shows every saved
+review; Gotify gets a shortened version, email the full text.
 The Admin page runs each on demand.
 
 ## Where your data lives
 
-Deleting a database must lose only transient state, never content.
+`data/app.db` is the one to back up, along with the Radicale data. Only `memory.db` is disposable.
 
 | What | Where |
 |---|---|
-| Captures | `Daily Notes/YYYY-MM-DD.md`, lines like `- [ ] 14:32 buy stamps ^a1b2c3d4`, with `📅 2026-12-27` before the id when it has a due day |
-| Check-in answers | `Check-ins/YYYY-MM-DD.md`, one file per day |
-| Daily / weekly / monthly reviews | `Reviews/Daily/`, `Reviews/Weekly/`, `Reviews/Monthly/` |
-| Planning notes | `planning-YYYY-MM-DD.md` at the vault root |
 | Calendar | CalDAV (Radicale) |
 | What happened and where it came from | `data/logs/events-YYYY-MM.jsonl` |
-| Settings, reminders, task library, check-in scheduling, device state and errors, writer log | `data/app.db` |
+| Captures, check-ins and their answers, day plans and reflections, daily / weekly / monthly reviews | `data/app.db` |
+| Settings, reminders, task library, device state and errors, writer log | `data/app.db` |
 | Alert sounds | `data/alert_sounds/`, catalogued in `app.db` |
 | Thread checkpoints | `data/memory.db` |
 
@@ -188,6 +184,8 @@ A React and TypeScript single-page app, served by FastAPI from its built `dist/`
 - **Chat** — a deliberately small chat page
 - **Reminders**
 - **Day planning** — the task library, building a schedule, and how the day went
+- **History** — read-only: past days (captures, check-in answers, day plan, evening message) and the
+  weekly and monthly reviews
 - **Settings** — the settings listed below, and alert sounds
 - **Admin** — run a job now, flash the device over USB, device telemetry, recent device errors, writer log
 
@@ -207,7 +205,7 @@ loaded at startup. Job times reschedule immediately when saved.
 | Notifications | `gotify_url`, `gotify_token` (write-only), `public_base_url` |
 | Sync | `calendar_sync_interval_minutes`, `device_poll_interval_seconds` |
 | Models | `lmstudio_chat_model`, `lmstudio_writer_model`, `max_history_tokens` |
-| Other | `planning_template_note_id`, `chime_alert_sound_id` |
+| Other | `chime_alert_sound_id` |
 
 Env vars only seed these on first run; once saved, the saved value wins.
 
@@ -247,11 +245,11 @@ Browse `http://localhost:5173`, not `:8000`. A bare uvicorn serves only the API 
 `../dashboard/dist/` already exists from `npm run build` (or `DASHBOARD_DIST` points at a build). To reach it from other LAN devices, add
 `--host 0.0.0.0`.
 
-Syncthing and Radicale can run on their own during dev:
+Radicale can run on its own during dev:
 
 ```bash
-(cd .. && docker compose --env-file .env.docker up syncthing caldav -d)
-VAULT_PATH=./data/vault CALDAV_URL=http://localhost:5232/myuser/personal/ uv run uvicorn main:app --reload
+(cd .. && docker compose --env-file .env.docker up caldav -d)
+CALDAV_URL=http://localhost:5232/myuser/personal/ uv run uvicorn main:app --reload
 ```
 
 Full stack, from the repo root:
@@ -263,18 +261,14 @@ docker compose --env-file .env.docker up --build
 
 Two Compose gotchas. `--env-file .env.docker` is required on every command, because `env_file:`
 only injects variables into the container and does not feed the `${ASSISTANT_PORT}`,
-`${CALDAV_PORT}`, `${SYNCTHING_GUI_*}` substitutions in the compose file (without it Compose reads
+`${CALDAV_PORT}` substitutions in the compose file (without it Compose reads
 the root `.env`, the local-dev file). To drop the flag, `export COMPOSE_ENV_FILES=.env.docker` in
 your shell profile or direnv `.envrc`. And editing
 `.env.docker` contents is not noticed by a plain `up -d`: run `docker compose down` then `up`, or
 `up -d --force-recreate <service>`.
 
-Syncthing's device IDs are generated per instance, so pairing with your other devices is a one-time
-manual step in its web GUI (`127.0.0.1:8384` by default).
-
-`./reset_knowledge.sh [--vault] [--dry-run]` clears thread checkpoints and raw recordings. It never
-touches settings, check-in state, device errors, the calendar or the event log, and only wipes the
-vault when you pass `--vault`.
+`./reset_knowledge.sh [--dry-run]` clears thread checkpoints and raw recordings. It never touches
+`app.db`, the calendar or the event log.
 
 ### First-run calendar setup
 
@@ -297,7 +291,7 @@ To use an external CalDAV server, point `CALDAV_URL` at it.
 See `.env.example` for the full list with explanations. In short: `LMSTUDIO_OPENAI_URL`,
 `LMSTUDIO_CHAT_MODEL`, `LMSTUDIO_WRITER_MODEL` and optionally `LMSTUDIO_MANAGEMENT_URL` (lets the app
 read the model's real context length and list downloaded models); `CALDAV_*`;
-`GOTIFY_URL`, `GOTIFY_TOKEN`, `PUBLIC_BASE_URL`; `SMTP_*` and `EMAIL_TO`; `VAULT_PATH`;
+`GOTIFY_URL`, `GOTIFY_TOKEN`, `PUBLIC_BASE_URL`; `SMTP_*` and `EMAIL_TO`;
 `EVENT_LOG_DIR`; the auth variables above; `LOG_LEVEL`.
 
 ## Tests

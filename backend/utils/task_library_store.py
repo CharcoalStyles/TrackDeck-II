@@ -6,8 +6,8 @@ Planning page ("Clean the kitchen", "Tidy the study", ...) — a plain
 CRUD list the dashboard reads to let you click a saved task straight
 into the current plan, with its default duration pre-filled into the
 task row for editing. Same stdlib-sqlite3 pattern as
-utils/reminders_store.py; no relation to the vault or any planning
-note — this is just a template list, never scheduled or generated from
+utils/reminders_store.py; no relation to any day's
+plan — this is just a template list, never scheduled or generated from
 directly.
 """
 from __future__ import annotations

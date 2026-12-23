@@ -1788,7 +1788,6 @@ dependencies = [
     { name = "python-dateutil" },
     { name = "python-dotenv" },
     { name = "python-multipart" },
-    { name = "pyyaml" },
     { name = "requests" },
     { name = "uvicorn" },
 ]
@@ -1815,7 +1814,6 @@ requires-dist = [
     { name = "python-dateutil", specifier = ">=2.9.0.post0" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "python-multipart", specifier = ">=0.0.32" },
-    { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "requests", specifier = ">=2.32" },
     { name = "uvicorn", specifier = ">=0.49.0" },
 ]

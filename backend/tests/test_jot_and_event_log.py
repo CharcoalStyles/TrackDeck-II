@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -9,12 +10,12 @@ from agent import runtime, writer
 from agent.settings import settings
 from agent.tools import jot
 from agent.tools.all_tools import get_tools
-from utils import daily_notes, event_log
+from utils import captures_store, event_log
 
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    monkeypatch.setenv("VAULT_PATH", str(tmp_path / "vault"))
+    captures_store.init_db()
     monkeypatch.setenv("EVENT_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(settings, "timezone", "UTC")
     return tmp_path
@@ -24,21 +25,26 @@ WHEN = datetime(2026, 10, 22, 14, 32, tzinfo=timezone.utc)
 
 
 def test_captures_append_in_order_and_round_trip(env):
-    a = daily_notes.append_capture(WHEN, "buy oat milk")
-    b = daily_notes.append_capture(WHEN.replace(hour=15), "## ask Sam\nabout the\n- [ ] fake item ^zzz")
-    caps = daily_notes.read_captures("2026-10-22")
+    a = captures_store.append_capture(WHEN, "buy oat milk")
+    b = captures_store.append_capture(WHEN.replace(hour=15), "## ask Sam\nabout the\n- [ ] fake item ^zzz")
+    caps = captures_store.read_captures("2026-10-22")
     assert [c["id"] for c in caps] == [a, b]
     assert caps[0] == {"id": a, "time": "14:32", "text": "buy oat milk", "done": False, "due": None}
     assert caps[1]["text"] == "## ask Sam about the - [ ] fake item ^zzz"
-    text = daily_notes.daily_notes_file("2026-10-22").read_text()
-    assert text.startswith("---\ntype: daily-notes\ndate: 2026-10-22\n---")
-    body = [line for line in text.splitlines() if line.startswith("- [")]
-    assert len(body) == 2 and f"^{a}" in body[0]
+
+
+def test_a_failed_save_is_reported_not_raised(env, monkeypatch):
+    def broken(*a, **k):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(jot, "save_capture", broken)
+    out = jot.jot_note.invoke({}, config={"configurable": {"user_text": "call the dentist", "source": "voice"}})
+    assert out == "Error: could not save the note (disk full)."
 
 
 def test_empty_capture_refused(env):
     with pytest.raises(ValueError):
-        daily_notes.append_capture(WHEN, "  \n ")
+        captures_store.append_capture(WHEN, "  \n ")
 
 
 def test_event_log_appends_monthly_jsonl(env):
@@ -59,7 +65,7 @@ def test_jot_note_saves_the_raw_text_and_logs_provenance(env):
     out = jot.jot_note.invoke({}, config={"configurable": {"user_text": "call the dentist", "source": "voice"}})
     assert out == "Saved to today's captures."
     day = datetime.now(settings.zoneinfo()).strftime("%Y-%m-%d")
-    assert daily_notes.read_captures(day)[0]["text"] == "call the dentist"
+    assert captures_store.read_captures(day)[0]["text"] == "call the dentist"
     ev = [e for e in event_log.read_events(day[:7]) if e["kind"] == "capture"][0]
     assert ev["source"] == "voice" and ev["via"] == "tool" and ev["capture_id"]
 
@@ -71,7 +77,7 @@ def test_jot_note_works_out_the_due_day_and_says_it(env):
     with freeze_time("2026-12-22 09:00:00"):
         out = jot.jot_note.invoke({}, config={"configurable": {"user_text": text, "source": "voice"}})
     assert out == "Saved to today's captures, due Sunday 27 December."
-    (capture,) = daily_notes.read_captures("2026-12-22")
+    (capture,) = captures_store.read_captures("2026-12-22")
     assert capture["text"] == text and capture["due"] == "2026-12-27"
 
 
@@ -128,7 +134,7 @@ def test_voice_turn_with_no_tool_is_captured(agent_env):
     result = _run("remember the blue folder", graph, source="voice")
     day, month = _day_month()
     assert result.reply == "Saved to today's captures."
-    assert daily_notes.read_captures(day)[0]["text"] == "remember the blue folder"
+    assert captures_store.read_captures(day)[0]["text"] == "remember the blue folder"
     assert graph.config["configurable"]["user_text"] == "remember the blue folder"
     ev = [e for e in event_log.read_events(month) if e["kind"] == "interaction"][0]
     assert ev["source"] == "voice" and ev["fallback_capture"] is True and ev["tools"] == []
@@ -138,7 +144,7 @@ def test_typed_turn_with_no_tool_is_a_normal_chat_reply(agent_env):
     graph = _FakeGraph([HumanMessage(content="hi"), AIMessage(content="Hello!")])
     result = _run("hi", graph, source="text")
     day, month = _day_month()
-    assert result.reply == "Hello!" and daily_notes.read_captures(day) == []
+    assert result.reply == "Hello!" and captures_store.read_captures(day) == []
     ev = [e for e in event_log.read_events(month) if e["kind"] == "interaction"][0]
     assert ev["fallback_capture"] is False
 
@@ -153,7 +159,7 @@ def test_voice_turn_with_a_tool_is_not_captured(agent_env):
     ])
     result = _run("what reminders do I have", graph, source="voice")
     day, month = _day_month()
-    assert result.reply == "You have none." and daily_notes.read_captures(day) == []
+    assert result.reply == "You have none." and captures_store.read_captures(day) == []
     ev = [e for e in event_log.read_events(month) if e["kind"] == "interaction"][0]
     assert ev["tools"] == [{"name": "list_reminders", "args": {}, "result": "None.", "error": False}]
 

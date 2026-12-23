@@ -1,7 +1,7 @@
 """
 routes/captures.py
 --------------------
-Dashboard access to the Daily Notes capture list: read the last few days,
+Dashboard access to the capture list: read the last few days,
 add a capture by hand, edit its text or tick it off, and convert it into a
 reminder, a calendar event or a planning task. Every change is logged to the
 event log (kinds "capture", "edit", "convert") with the interaction that first
@@ -21,7 +21,7 @@ import auth
 from agent.settings import settings
 from agent.tools.jot import save_capture
 from agent.tools.planning import save_planning_tasks
-from utils import daily_notes, event_log
+from utils import captures_store, event_log
 
 router = APIRouter()
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -36,8 +36,8 @@ class Capture(BaseModel):
     due: Optional[str] = None
     # Where it came from (voice, text, device, dashboard) and how it got
     # saved ("tool": the model chose jot_note; "fallback": a one-shot turn
-    # where no tool was chosen, so the app saved it). None for captures typed
-    # straight into the vault or written before event logging.
+    # where no tool was chosen, so the app saved it). None for captures
+    # the event log has no record of.
     source: Optional[str] = None
     via: Optional[str] = None
 
@@ -108,14 +108,14 @@ async def list_captures(
     out, unticked = [], 0
     for offset in range(days):
         date_str = (today - timedelta(days=offset)).isoformat()
-        captures = await asyncio.to_thread(daily_notes.read_captures, date_str)
+        captures = await asyncio.to_thread(captures_store.read_captures, date_str)
         captures = [{**c, **origins.get(c["id"], {})} for c in captures]
         unticked += sum(1 for c in captures if not c["done"])
         if captures or offset == 0:
             out.append({"date": date_str, "captures": captures})
     cutoff = (today - timedelta(days=days - 1)).isoformat()
     older = {}
-    for c in await asyncio.to_thread(daily_notes.open_captures, today.isoformat()):
+    for c in await asyncio.to_thread(captures_store.open_captures, today.isoformat()):
         if c["date"] < cutoff:
             older.setdefault(c["date"], []).append(c)
     for date_str in sorted(older, reverse=True):
@@ -146,10 +146,10 @@ async def edit_capture(
     _check_date(date_str)
     if body.due:
         _check_date(body.due)
-    before = next((c for c in daily_notes.read_captures(date_str) if c["id"] == capture_id), None)
+    before = next((c for c in captures_store.read_captures(date_str) if c["id"] == capture_id), None)
     try:
         updated = await asyncio.to_thread(
-            daily_notes.update_capture, date_str, capture_id, text=body.text, done=body.done, due=body.due
+            captures_store.update_capture, date_str, capture_id, text=body.text, done=body.done, due=body.due
         )
     except ValueError:
         raise HTTPException(status_code=422, detail="text cannot be empty")
@@ -173,7 +173,7 @@ async def delete_capture(
     _: Annotated[None, Depends(auth.require_session_or_token)],
 ):
     _check_date(date_str)
-    removed = await asyncio.to_thread(daily_notes.delete_capture, date_str, capture_id)
+    removed = await asyncio.to_thread(captures_store.delete_capture, date_str, capture_id)
     if removed is None:
         raise HTTPException(status_code=404, detail="capture not found")
     event_log.log_event(
@@ -195,7 +195,7 @@ async def convert_capture(
     """Turn a capture into a reminder, a calendar event or a planning task,
     then tick it off. Nothing is created if the time is rejected."""
     _check_date(date_str)
-    capture = next((c for c in daily_notes.read_captures(date_str) if c["id"] == capture_id), None)
+    capture = next((c for c in captures_store.read_captures(date_str) if c["id"] == capture_id), None)
     if capture is None:
         raise HTTPException(status_code=404, detail="capture not found")
     text = capture["text"]
@@ -221,7 +221,7 @@ async def convert_capture(
         if not ok:
             raise HTTPException(status_code=400, detail=result)
 
-    updated = await asyncio.to_thread(daily_notes.update_capture, date_str, capture_id, done=True)
+    updated = await asyncio.to_thread(captures_store.update_capture, date_str, capture_id, done=True)
     event_log.log_event(
         "convert", artifact_type="capture", capture_id=capture_id, date=date_str, to=body.to,
         when=when or None, minutes=body.minutes, source="dashboard",

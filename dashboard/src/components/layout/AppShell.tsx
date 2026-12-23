@@ -59,6 +59,7 @@ const PAGES = [
   { to: "/chat", label: "Chat" },
   { to: "/reminders", label: "Reminders" },
   { to: "/day-planning", label: "Day planning" },
+  { to: "/history", label: "History" },
   { to: "/settings", label: "Settings" },
   { to: "/admin", label: "Admin" },
 ];
