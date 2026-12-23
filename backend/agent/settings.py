@@ -16,8 +16,11 @@ change.
 """
 from __future__ import annotations
 
+import json
 import os
 from zoneinfo import ZoneInfo, available_timezones
+
+from utils.event_types import DEFAULT_ALERTS
 
 
 def is_valid_timezone(name: str) -> bool:
@@ -108,7 +111,12 @@ class Settings:
     # mechanism, so this is the only way it notices. Same
     # rescheduling/validation pattern as evening_time/bedtime. No env var,
     # same reasoning as default_location above.
-    calendar_sync_interval_minutes: int = 30
+    calendar_sync_interval_minutes: int = 5
+
+    # Event type (utils/event_types.py) -> minutes before the start at which
+    # its alarms ring. Always holds every type. Changing it re-runs the
+    # calendar sync (main.py's /settings handler).
+    default_event_alerts: dict[str, list[int]] = DEFAULT_ALERTS
 
     # "HH:MM" 24-hour local time the morning message goes out
     # (jobs/morning.py). Seeded from wake_time on first load after the
@@ -244,6 +252,8 @@ def apply_persisted(values: dict[str, str]) -> None:
         settings.bedtime = values["bedtime"]
     if "calendar_sync_interval_minutes" in values:
         settings.calendar_sync_interval_minutes = int(values["calendar_sync_interval_minutes"])
+    if "default_event_alerts" in values:
+        settings.default_event_alerts = {**DEFAULT_ALERTS, **json.loads(values["default_event_alerts"])}
     if "wake_time" in values:
         settings.wake_time = values["wake_time"]
     # morning_time / checkin_start_time were split out of wake_time; until

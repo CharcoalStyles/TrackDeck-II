@@ -13,11 +13,17 @@ extern "C" {
 #define SYNC_MAX_REMINDERS 8
 #define SYNC_MAX_CALENDAR_EVENTS 8
 #define SYNC_MAX_ALERT_SOUNDS 16
+#define SYNC_MAX_ALARMS 8
+/* How late an alarm may still ring. The backend uses the same number
+ * (RING_WINDOW_SECONDS in backend/jobs/device_sync.py). */
+#define SYNC_ALARM_RING_WINDOW_SECONDS 600
 #define SYNC_STR_ID_LEN 40
 #define SYNC_STR_SHORT_LEN 32
 #define SYNC_STR_TEXT_LEN 256
 #define SYNC_STR_SHA256_LEN 65 // 64 hex chars + NUL
 #define SYNC_STR_URL_LEN 80
+#define SYNC_STR_ALARM_TITLE_LEN 128
+#define SYNC_STR_ALARM_LOCATION_LEN 64
 
 typedef struct {
     char id[SYNC_STR_ID_LEN];
@@ -45,6 +51,20 @@ typedef struct {
     int volume; // 0-100, always populated (clamped; defaults to 100 if missing/malformed)
     char url[SYNC_STR_URL_LEN];
 } sync_alert_sound_t;
+
+/* One thing the device rings for by itself. The firmware also keeps these in
+ * RTC memory across deep sleep, hence the shorter text than elsewhere. */
+typedef struct {
+    char id[SYNC_STR_ID_LEN];
+    bool is_event; // rings until BOOT is pressed; anything else chimes once
+    int64_t due_at;
+    char title[SYNC_STR_ALARM_TITLE_LEN];
+    char location[SYNC_STR_ALARM_LOCATION_LEN]; // empty = none
+    bool has_event_start;
+    int64_t event_start;
+    char alert_sound_id[SYNC_STR_ID_LEN]; // empty = no particular sound, or one alert_sounds[] doesn't have
+    int alert_sound_volume;               // meaningful only when alert_sound_id[0] != '\0'
+} sync_alarm_t;
 
 typedef struct {
     char uid[SYNC_STR_ID_LEN];
@@ -99,6 +119,10 @@ typedef struct {
     int alert_sounds_count;
     sync_alert_sound_t alert_sounds[SYNC_MAX_ALERT_SOUNDS];
 
+    bool alarms_valid;
+    int alarms_count;
+    sync_alarm_t alarms[SYNC_MAX_ALARMS];
+
     bool has_weather;
     sync_weather_t weather;
 } sync_snapshot_t;
@@ -109,30 +133,12 @@ typedef struct {
  * validity flag instead of failing the whole parse. */
 bool sync_snapshot_parse(const char *json_text, sync_snapshot_t *out);
 
-typedef struct {
-    bool have_reminder;
-    char id[SYNC_STR_ID_LEN];
-    char message[SYNC_STR_TEXT_LEN];
-    int64_t due_at;
-    char alert_sound_id[SYNC_STR_ID_LEN]; // empty string = unpinned
-    int alert_sound_volume;               // meaningful only when alert_sound_id[0] != '\0'
-} sync_soonest_reminder_t;
-
-/* Soonest-due reminder by due_at (past or future -- caller compares
- * against "now" themselves). Calendar events are deliberately excluded --
- * only reminders drive the reminder-wake/chime feature, unlike
- * find_today_items()'s merged reminders+events display logic in the
- * firmware app itself. */
-sync_soonest_reminder_t sync_find_soonest_reminder(const sync_snapshot_t *snap);
-
-/* Resolves reminder->alert_sound_id (if set) against snap->alert_sounds[].
- * Writes out_id[0] = '\0' and *out_volume = 100 if the reminder has no pin,
- * if snap->alert_sounds_valid is false, or if the pinned id doesn't match
- * any parsed alert_sounds[] entry -- degrades to "no pin" rather than trust
- * an unresolvable id, matching this file's "malformed data degrades
- * gracefully" convention. */
-void sync_resolve_alert_sound(const sync_snapshot_t *snap, const sync_reminder_t *reminder,
-                               char *out_id, size_t out_id_size, int *out_volume);
+/* Index of the soonest alarm that still has to ring, or -1. Skips alarms whose
+ * id is in handled_ids and alarms that are more than
+ * SYNC_ALARM_RING_WINDOW_SECONDS late. The result may be in the future or
+ * already due -- the caller compares due_at against its own clock. */
+int sync_next_alarm(const sync_alarm_t *alarms, int count,
+                    const char handled_ids[][SYNC_STR_ID_LEN], int handled_count, int64_t now);
 
 #ifdef __cplusplus
 }

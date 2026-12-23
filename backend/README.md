@@ -35,7 +35,7 @@ Radicale (CalDAV) <────────────────────�
   dashboard and in every morning message until ticked, with one push at midday on the day itself.
 - **Calendar.** Add, move, update, delete and look up events by voice or text (plain CalDAV; any
   server works, Radicale is bundled). The dashboard's Today pane shows any day and edits events
-  directly.
+  directly. Every event rings the device before it starts, with no reminder set on it.
 - **Reminders and timers.** "Remind me in 10 minutes", "set a 25 minute timer", "30 minutes before
   my dentist appointment". One-off; a recurring need is a calendar event. Pending reminders survive
   restarts; anything overdue fires immediately.
@@ -135,21 +135,23 @@ reach you by Gotify. The `sync` and `one_shot` form fields exist only for dashbo
 ## Device sync
 
 `POST /device/sync` is called on every deep-sleep wake at a flat interval
-(`device_poll_interval_seconds`, default 300, editable without reflashing). The device is a
-display layer; Gotify and the scheduler are what actually deliver reminders, check-ins and bedtime.
+(`device_poll_interval_seconds`, default 300, editable without reflashing). The device
+rings for `alarms` by itself; everything else in the response is for display.
 The response is a stateless 24-hour snapshot:
 
 - `now`, `next_wake_at` (epoch seconds, so the device corrects RTC drift)
 - `timezone.iana` and `timezone.posix` (a POSIX TZ string read from the zoneinfo file, so firmware
   renders DST correctly)
 - `poll_interval_seconds`, `bedtime`
+- `alarms`, at most 8 within 24 hours: events (ring until BOOT is pressed, then
+  `POST /device/alarm/{id}/ack`) and reminders (one chime)
 - `checkins` and `reminders` pending within 24 hours
 - `calendar_events`, a raw agenda, and `weather` (current plus today's min/max and sun times); either
   failing degrades to empty rather than failing the sync
 - alert-sound metadata, diffed so the device fetches only new or changed files
 
 Optional telemetry in the request body (`battery_mv`, `wake_reason`, `firmware_version`,
-`rssi_dbm`, `time_awake_ms`, `reset_reason`) is stored and shown on the Admin
+`rssi_dbm`, `time_awake_ms`, `reset_reason`, `supports_alarms`) is stored and shown on the Admin
 page. `POST /device/error` is a separate channel so failures are reported even when sync never
 succeeds; each occurrence is logged, and repeat pushes of the same type are suppressed for 30
 minutes.
@@ -167,13 +169,25 @@ events. To see and edit events in a native client (DAVx5, Thunderbird, a phone c
 at Radicale's published port (`CALDAV_PORT`, see the root `docker-compose.yml`). That port is a
 separate trust boundary from the dashboard's auth.
 
-**Calendar reminder sync.** CalDAV has no push, so `jobs/calendar_sync.py` polls every
-`calendar_sync_interval_minutes` (default 30) and once at startup. Turning on an event's own
-reminder (a `VALARM`) opts it in; each becomes a reminder keyed by event UID, so
-re-syncing an unchanged event is a no-op. An event pushed beyond the lookahead is checked directly
-before its reminder is cancelled, and a reminder cancelled by hand stays cancelled. Only UTC
-(`Z`-suffixed) start times are understood; an event written with a floating or TZID-local start is
-skipped. The Admin page runs a pass now.
+**Every event gets an alert.** CalDAV has no push, so `jobs/calendar_sync.py` polls every
+`calendar_sync_interval_minutes` (default 5), at startup, and right after a change made here. Each
+event gets a type guessed from its title, and each type has default alert times:
+
+| Type | Default alerts before the start |
+|---|---|
+| Work | 15 minutes |
+| Appointment, social | 2 hours, 30 minutes |
+| Show, gig | 1 day, 2 hours, 45 minutes |
+| Travel | 1 day, 3 hours, 1 hour |
+| Other | 2 hours, 15 minutes |
+
+Change the defaults under Settings, or one event's type and alerts on the Upcoming page. A reminder
+set on the event itself in a calendar app is added to these. An event added too late for any alert
+rings when it starts. An all-day event gets one quiet alert at `morning_time`.
+
+At the alert time the device rings until BOOT is pressed (for at most 5 minutes) and the phone gets
+a push. If nobody has pressed BOOT after 6 minutes, the phone gets a second push at the highest
+priority. While the device is offline, or on firmware from before 0.9.0, the first push already is.
 
 ## Dashboard
 
@@ -182,11 +196,12 @@ A React and TypeScript single-page app, served by FastAPI from its built `dist/`
 - **Home** — a Today pane (any day, with navigation; add, edit and delete events) beside the
   Captures list (due days, voice badges, tick, edit, delete and convert)
 - **Chat** — a deliberately small chat page
+- **Upcoming** — events in the next 90 days, each with its type and alert times, both editable
 - **Reminders**
 - **Day planning** — the task library, building a schedule, and how the day went
 - **History** — read-only: past days (captures, check-in answers, day plan, evening message) and the
   weekly and monthly reviews
-- **Settings** — the settings listed below, and alert sounds
+- **Settings** — the settings listed below, default alerts per event type, and alert sounds
 - **Admin** — run a job now, flash the device over USB, device telemetry, recent device errors, writer log
 
 `static/checkin.html` is the one page outside the SPA: the magic-link check-in page reached from a
@@ -205,7 +220,7 @@ loaded at startup. Job times reschedule immediately when saved.
 | Notifications | `gotify_url`, `gotify_token` (write-only), `public_base_url` |
 | Sync | `calendar_sync_interval_minutes`, `device_poll_interval_seconds` |
 | Models | `lmstudio_chat_model`, `lmstudio_writer_model`, `max_history_tokens` |
-| Other | `chime_alert_sound_id` |
+| Other | `chime_alert_sound_id`, `default_event_alerts` |
 
 Env vars only seed these on first run; once saved, the saved value wins.
 
@@ -306,7 +321,8 @@ backend is running.
 
 ## Known limitations
 
-- Calendar reminder sync skips events with floating or TZID-local start times.
+- Alerts are set for a whole repeating event, not one occurrence.
+- All-day events can only be edited in a calendar app.
 - The unit and route tests are broad, but the full voice-to-device path has been verified by hand,
   not in the suite.
 

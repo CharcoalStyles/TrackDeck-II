@@ -156,7 +156,7 @@ function EventRow({ event, date, onChanged }: { event: DayEvent; date: string; o
     <li className="flex flex-col gap-0.5">
       <div className="flex gap-3">
         <span className="w-24 shrink-0 tabular-nums text-text-muted">
-          {event.start}
+          {event.all_day ? 'All day' : event.start}
           {event.end ? `–${event.end}` : ''}
         </span>
         <span className="grow break-words">
@@ -167,7 +167,7 @@ function EventRow({ event, date, onChanged }: { event: DayEvent; date: string; o
         </span>
         {event.uid && (
           <span className="flex shrink-0 gap-1">
-            {!event.repeats && <button type="button" onClick={() => setEditing(true)} className={smallBtn}>Edit</button>}
+            {!event.repeats && !event.all_day && <button type="button" onClick={() => setEditing(true)} className={smallBtn}>Edit</button>}
             <button
               type="button"
               disabled={remove.isPending}

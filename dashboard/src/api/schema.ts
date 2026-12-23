@@ -395,6 +395,57 @@ export interface paths {
         patch: operations["edit_event_calendar_events__uid__patch"];
         trace?: never;
     };
+    "/upcoming": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Upcoming */
+        get: operations["list_upcoming_upcoming_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upcoming/types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Event Types */
+        get: operations["list_event_types_upcoming_types_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upcoming/{uid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Choose Alerts */
+        put: operations["choose_alerts_upcoming__uid__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/jobs": {
         parameters: {
             query?: never;
@@ -876,6 +927,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/device/alarm/{alarm_id}/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge Alarm
+         * @description BOOT was pressed while this event alarm rang, so the second, louder push
+         *     (jobs/alarms.py) isn't needed. 404 means there is nothing left to
+         *     acknowledge, and the device should forget it.
+         */
+        post: operations["acknowledge_alarm_device_alarm__alarm_id__ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/device/error": {
         parameters: {
             query?: never;
@@ -1018,6 +1091,26 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AlertChoice
+         * @description Everything chosen for the event; a null goes back to the default.
+         */
+        AlertChoice: {
+            /** Type */
+            type?: string | null;
+            /** Alerts */
+            alerts?: number[] | null;
+            /**
+             * Muted
+             * @default false
+             */
+            muted: boolean;
+        };
+        /** AlertChoiceSaved */
+        AlertChoiceSaved: {
+            /** Status */
+            status: string;
+        };
         /** AlertSound */
         AlertSound: {
             /** Id */
@@ -1284,6 +1377,20 @@ export interface components {
             time_awake_ms?: number | null;
             /** Reset Reason */
             reset_reason?: string | null;
+            /**
+             * Supports Alarms
+             * @default false
+             */
+            supports_alarms: boolean;
+        };
+        /** EventType */
+        EventType: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Default Alerts */
+            default_alerts: number[];
         };
         /** FirmwareInfo */
         FirmwareInfo: {
@@ -1569,6 +1676,10 @@ export interface components {
             bedtime: string;
             /** Calendar Sync Interval Minutes */
             calendar_sync_interval_minutes: number;
+            /** Default Event Alerts */
+            default_event_alerts: {
+                [key: string]: number[];
+            };
             /** Morning Time */
             morning_time: string;
             /** Checkin Start Time */
@@ -1620,6 +1731,10 @@ export interface components {
             bedtime?: string | null;
             /** Calendar Sync Interval Minutes */
             calendar_sync_interval_minutes?: number | null;
+            /** Default Event Alerts */
+            default_event_alerts?: {
+                [key: string]: number[];
+            } | null;
             /** Morning Time */
             morning_time?: string | null;
             /** Checkin Start Time */
@@ -1733,6 +1848,11 @@ export interface components {
             /** End */
             end?: string | null;
             /**
+             * All Day
+             * @default false
+             */
+            all_day: boolean;
+            /**
              * Location
              * @default
              */
@@ -1781,6 +1901,33 @@ export interface components {
         TranscribeResponse: {
             /** Transcription */
             transcription: string;
+        };
+        /** UpcomingEvent */
+        UpcomingEvent: {
+            /** Uid */
+            uid: string;
+            /** Title */
+            title: string;
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+            /** All Day */
+            all_day: boolean;
+            /** Location */
+            location: string;
+            /** Repeats */
+            repeats: boolean;
+            /** Type */
+            type: string;
+            /** Type Guessed */
+            type_guessed: boolean;
+            /** Alerts */
+            alerts: number[];
+            /** Custom Alerts */
+            custom_alerts: boolean;
+            /** Muted */
+            muted: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -2792,6 +2939,107 @@ export interface operations {
             };
         };
     };
+    list_upcoming_upcoming_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpcomingEvent"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_event_types_upcoming_types_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventType"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    choose_alerts_upcoming__uid__put: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path: {
+                uid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlertChoice"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertChoiceSaved"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_jobs_admin_jobs_get: {
         parameters: {
             query?: never;
@@ -3591,6 +3839,39 @@ export interface operations {
                 "application/json": components["schemas"]["DeviceTelemetry"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acknowledge_alarm_device_alarm__alarm_id__ack_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                auth?: string | null;
+            };
+            path: {
+                alarm_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

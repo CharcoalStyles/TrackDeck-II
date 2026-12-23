@@ -21,6 +21,10 @@ void ui_screens_render_dashboard(const device_ui_state_t &state);
 // status text ("SENDING...", "SENT", ...).
 void ui_screens_render_message(const char *message);
 
+// Full screen for a ringing event alarm: start time (`when`, may be empty),
+// title, location (may be empty) and how to stop it. No status bar.
+void ui_screens_render_alarm(const char *when, const char *title, const char *location);
+
 // PWR-hold shutdown screen: two centered lines, no status bar.
 void ui_screens_render_shutdown(const char *line1, const char *line2);
 

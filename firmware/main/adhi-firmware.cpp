@@ -97,7 +97,7 @@ static const char *TAG = "bringup";
 // every commit that changes main/ or components/ source, in the same
 // commit as the change itself -- this is the single point of truth for
 // both /device/sync and /device/error, so bumping here covers both.
-#define FIRMWARE_VERSION "0.8.0-web-flash"
+#define FIRMWARE_VERSION "0.9.0-alarms"
 
 static EventGroupHandle_t s_wifi_event_group;
 static int s_wifi_retry_count = 0;
@@ -416,7 +416,7 @@ static int get_rssi_dbm(void) {
 // however many network-free wakes happen before the next one with wifi.
 // Only the most recent error is kept if several occur first -- same
 // "single slot, not a queue" tradeoff already accepted for
-// s_last_announced_reminder_id (F9) elsewhere in this file.
+// s_handled_alarm_ids (F9) elsewhere in this file.
 #define DEVICE_ERROR_TYPE_LEN 32
 #define DEVICE_ERROR_MESSAGE_LEN 128
 static RTC_DATA_ATTR bool s_pending_error = false;
@@ -525,6 +525,32 @@ static void flush_pending_device_error(const char *reset_reason, const char *wak
     }
 }
 
+// Alarms stopped with BOOT that the backend hasn't been told about yet.
+static RTC_DATA_ATTR char s_pending_ack_ids[SYNC_MAX_ALARMS][SYNC_STR_ID_LEN];
+static RTC_DATA_ATTR int s_pending_ack_count = 0;
+
+// Tells the backend which alarms were stopped with BOOT, so it doesn't send the
+// louder second push to the phone. Called as soon as wifi is up. An alarm the
+// backend doesn't know (404) is dropped too; any other failure keeps it for the
+// next cycle.
+static void flush_pending_alarm_acks(void) {
+    int kept = 0;
+    for (int i = 0; i < s_pending_ack_count; i++) {
+        char url[256];
+        snprintf(url, sizeof(url), "%s/device/alarm/%s/ack", s_config.backend_url, s_pending_ack_ids[i]);
+        int status = -1;
+        bool ok = http_post(url, nullptr, nullptr, nullptr, &status);
+        ESP_LOGI(TAG, "alarm ack %s: status %d", s_pending_ack_ids[i], status);
+        if (!ok && status != 404) {
+            if (kept != i) {
+                strlcpy(s_pending_ack_ids[kept], s_pending_ack_ids[i], sizeof(s_pending_ack_ids[kept]));
+            }
+            kept++;
+        }
+    }
+    s_pending_ack_count = kept;
+}
+
 // ---------------------------------------------------------------------
 // POST /device/sync
 // ---------------------------------------------------------------------
@@ -594,6 +620,9 @@ static bool device_sync(const char *wake_reason, const char *reset_reason, int b
     cJSON_AddNumberToObject(root, "rssi_dbm", get_rssi_dbm());
     cJSON_AddNumberToObject(root, "time_awake_ms", (double)time_awake_ms);
     cJSON_AddStringToObject(root, "reset_reason", reset_reason);
+    // Tells the backend this firmware reads `alarms`; without it the backend
+    // passes event alarms off as `reminders`.
+    cJSON_AddBoolToObject(root, "supports_alarms", true);
     char *body = cJSON_PrintUnformatted(root);
 
     sync_backoff_t backoff;
@@ -626,6 +655,7 @@ static void log_snapshot(const sync_snapshot_t &snap) {
     ESP_LOGI(TAG, "snapshot.checkins: valid=%d count=%d", snap.checkins_valid, snap.checkins_count);
     ESP_LOGI(TAG, "snapshot.reminders: valid=%d count=%d", snap.reminders_valid, snap.reminders_count);
     ESP_LOGI(TAG, "snapshot.calendar_events: valid=%d count=%d", snap.calendar_events_valid, snap.calendar_events_count);
+    ESP_LOGI(TAG, "snapshot.alarms: valid=%d count=%d", snap.alarms_valid, snap.alarms_count);
     ESP_LOGI(TAG, "snapshot.alert_sounds: valid=%d count=%d", snap.alert_sounds_valid, snap.alert_sounds_count);
     if (snap.has_weather) {
         ESP_LOGI(TAG, "snapshot.weather: temp=%.1fC cloud=%d%% sunrise=%lld sunset=%lld",
@@ -684,44 +714,31 @@ static void rtc_schedule_alarm(pcf85063a_dev_t *rtc, int interval_seconds) {
              alarm_dt.hour, alarm_dt.min, alarm_dt.sec, interval_seconds);
 }
 
-// F9: reminder wake + chime state, all persisted across deep-sleep cycles.
-// A compact {id, message, due_at} cache (not the full sync_reminder_t,
-// which also carries event_uid[40] -- unneeded here) refreshed from every
-// successful sync, so a reminder-only wake (see
-// handle_reminder_only_wake() below) can decide what to do -- including
-// what to draw if it needs to override a live check-in on screen --
-// without a fresh network fetch.
-typedef struct {
-    char id[SYNC_STR_ID_LEN];
-    char message[SYNC_STR_TEXT_LEN];
-    int64_t due_at;
-    char alert_sound_id[SYNC_STR_ID_LEN]; // empty = unpinned
-    int alert_sound_volume;               // meaningful only when alert_sound_id[0] != '\0'
-} reminder_wake_entry_t;
-static RTC_DATA_ATTR reminder_wake_entry_t s_pending_reminders[SYNC_MAX_REMINDERS];
-static RTC_DATA_ATTR int s_pending_reminders_count = 0;
+// F9: alarm state, all persisted across deep-sleep cycles. The cache is
+// refreshed from every successful sync, so an alarm can ring at its exact time
+// with no network fetch, and still rings while wifi or the backend is down.
+static RTC_DATA_ATTR sync_alarm_t s_alarms[SYNC_MAX_ALARMS];
+static RTC_DATA_ATTR int s_alarms_count = 0;
 
 // When the next real sync is owed (epoch seconds); 0 until the first
 // successful sync. Fixed at the end of every full-sync cycle and left
 // untouched across any number of intervening reminder-only wakes.
 static RTC_DATA_ATTR int64_t s_next_full_sync_at = 0;
 
-// Whether the alarm currently armed was set for an upcoming reminder's
+// Whether the RTC alarm currently armed was set for an entry of s_alarms'
 // exact due_at (true) rather than the regular sync deadline (false). The
 // PCF85063 has only one hardware alarm register and can't tell firmware
-// *why* it fired -- this is how app_main tells a reminder-only "timer"
-// wake apart from a normal poll-interval one.
-static RTC_DATA_ATTR bool s_next_wake_is_reminder_only = false;
+// *why* it fired -- this is how app_main tells an alarm's "timer" wake
+// apart from a normal poll-interval one.
+static RTC_DATA_ATTR bool s_next_wake_is_alarm = false;
 
-// Dedups chiming across wake cycles. Snapshots are always a full replace
-// with no "fired"/"dismissed" flag on reminders (unlike sync_checkin_t's
-// has_fired_at), so a reminder with a past due_at keeps reappearing in
-// every snapshot until the backend actually removes it. Persisting just
-// the last-announced id (not a set) means: if a second reminder becomes
-// due the same day before the backend removes the first, only the
-// earliest-due one is guaranteed to chime until it's removed from the
-// snapshot -- accepted limitation, see PROJECT_PLAN.md's F9 entry.
-static RTC_DATA_ATTR char s_last_announced_reminder_id[SYNC_STR_ID_LEN] = "";
+// Alarms that already rang, newest overwriting oldest. The backend keeps
+// sending an alarm until it is acknowledged or too late to ring, so without
+// this one alarm would ring again after every sync. Twice SYNC_MAX_ALARMS:
+// an id can't be pushed out while its alarm can still ring.
+#define HANDLED_ALARMS_MAX (2 * SYNC_MAX_ALARMS)
+static RTC_DATA_ATTR char s_handled_alarm_ids[HANDLED_ALARMS_MAX][SYNC_STR_ID_LEN];
+static RTC_DATA_ATTR int s_handled_alarm_next_slot = 0;
 
 // ---------------------------------------------------------------------
 // SD card: mount, write, read back, verify. Also backs debug logging
@@ -1111,7 +1128,7 @@ static int voice_upload_timeout_ms(uint32_t mono_bytes) {
 // Backend-synced alert sound library (separate from CHIME_DIR, which
 // stays a purely user-managed manual folder, untouched by sync). See
 // reconcile_alert_sound_library() below for how this directory gets
-// populated/pruned, and play_reminder_chime() for the fallback chain
+// populated/pruned, and play_chime() for the fallback chain
 // that uses it.
 #define ALERT_SOUND_DIR SDlist "/alert_sounds"
 #define ALERT_SOUND_MANIFEST_PATH ALERT_SOUND_DIR "/manifest.txt"
@@ -1123,6 +1140,7 @@ static int voice_upload_timeout_ms(uint32_t mono_bytes) {
                                     // deliberately below Codec_StartInit()'s full-volume(100)
                                     // default, which is a quiet bedside/desk device (see
                                     // PROJECT_PLAN.md's clock-tick-noise removal notes)
+#define ALARM_VOLUME_PERCENT 80    // same tiers, for an event alarm that has to be noticed
 #define CHIME_TONE_FREQ_HZ 880.0
 #define CHIME_TONE_DURATION_MS 700
 #define CHIME_TONE_FADE_IN_FRACTION 0.6 // the requested "slow ramp-up"
@@ -1252,7 +1270,7 @@ static bool find_random_synced_alert_sound(char *out_path, size_t out_path_len, 
     // Heap/PSRAM, not stack locals -- the main task stack is only 8192
     // bytes total (CONFIG_ESP_MAIN_TASK_STACK_SIZE), and this function is
     // called from deep within app_main's own call chain (via
-    // handle_due_reminder() -> play_reminder_chime()), same tight-stack
+    // ring_due_alarms() -> play_chime()), same tight-stack
     // risk zone that stream_voice_multipart_body()'s chunk buffer already
     // had to work around elsewhere in this file.
     auto *entries = static_cast<alert_sound_manifest_entry_t *>(
@@ -1353,10 +1371,14 @@ static bool wav_file_matches_codec_format(const wav_fmt_info_t &fmt) {
            (fmt.num_channels == 1 || fmt.num_channels == 2);
 }
 
+// Set by the BOOT callback in ring_until_stopped(); every playback loop below
+// checks it, so a press cuts the sound off instead of waiting for its end.
+static volatile bool s_stop_ringing = false;
+
 // Shared tail for both the WAV and generated-tone playback paths.
 static void codec_write_pcm_chunked(const uint8_t *data, size_t total_bytes) {
     size_t offset = 0;
-    while (offset < total_bytes) {
+    while (offset < total_bytes && !s_stop_ringing) {
         size_t remaining = total_bytes - offset;
         size_t chunk = remaining < CHIME_IO_CHUNK_FRAMES * CHIME_CHANNELS * CHIME_BYTES_PER_SAMPLE
                            ? remaining
@@ -1403,7 +1425,7 @@ static bool play_wav_file(const char *path) {
     }
 
     uint32_t bytes_remaining = fmt.data_length;
-    while (bytes_remaining > 0) {
+    while (bytes_remaining > 0 && !s_stop_ringing) {
         size_t want_bytes = read_frames * src_bytes_per_frame;
         if (want_bytes > bytes_remaining) {
             want_bytes = bytes_remaining;
@@ -1473,24 +1495,29 @@ static void play_generated_tone_chime(void) {
 //   2. Random from the backend-synced library (ALERT_SOUND_DIR), each
 //      sound at its own volume -- the normal "non-test" case.
 //   3. Random from the legacy, purely user-managed CHIME_DIR/notesnd
-//      folder at the flat CHIME_VOLUME_PERCENT -- today's original
+//      folder at the flat `fallback_volume` -- today's original
 //      behavior, untouched, kept as a fallback for a device that hasn't
 //      synced yet or whose synced library is currently empty.
 //   4. Generated tone -- ultimate fallback.
-// Handles its own audio power-on/off, matching the pattern used by
-// run_push_to_talk_cycle() elsewhere in this file.
-static void play_reminder_chime(const char *pinned_sound_id, int pinned_sound_volume) {
-    BoardPower_Audio_ON();
-    Codec_StartInit();
+// Audio stays powered until enter_deep_sleep(): cutting the power resets the
+// codec chip, and Codec_StartInit() doesn't set it up a second time in one
+// boot, so a second alarm in the same boot would be silent.
+static void play_chime(const char *pinned_sound_id, int pinned_sound_volume, int fallback_volume) {
+    static bool s_codec_started_this_boot = false;
+    if (!s_codec_started_this_boot) {
+        BoardPower_Audio_ON();
+        Codec_StartInit();
+        s_codec_started_this_boot = true;
+    }
 
     bool played = false;
     bool sd_ok = ensure_sdcard_mounted();
 
     // Backend-controlled sounds (tiers 1-2) use their own `volume` as the
     // actual target hardware level, per spec ("100 = play as-is") -- not
-    // scaled by CHIME_VOLUME_PERCENT on top, which would silently
+    // scaled by fallback_volume on top, which would silently
     // compound the two and make even volume=100 play back quiet.
-    // CHIME_VOLUME_PERCENT stays in effect only for the legacy fallback
+    // fallback_volume stays in effect only for the legacy fallback
     // tiers below, which have no per-sound volume of their own.
     if (sd_ok && pinned_sound_id && pinned_sound_id[0] != '\0') {
         char pinned_path[96];
@@ -1509,7 +1536,7 @@ static void play_reminder_chime(const char *pinned_sound_id, int pinned_sound_vo
     }
 
     if (!played) {
-        Codec_SetPlaybackVolume(CHIME_VOLUME_PERCENT); // reset -- an earlier tier may have scaled volume down
+        Codec_SetPlaybackVolume(fallback_volume); // reset -- an earlier tier may have scaled volume down
         char wav_path[160];
         if (sd_ok && find_random_wav_in_notesnd(wav_path, sizeof(wav_path))) {
             played = play_wav_file(wav_path);
@@ -1519,71 +1546,87 @@ static void play_reminder_chime(const char *pinned_sound_id, int pinned_sound_vo
     if (!played) {
         play_generated_tone_chime();
     }
-
-    BoardPower_Audio_OFF();
 }
 
-// Chimes for `soonest` if it's actually due and hasn't already been
-// announced (dedup via s_last_announced_reminder_id). Returns true if it
-// fired this cycle (chimed + marked announced) -- callers use that to
-// decide whether to override a live check-in on screen with this
-// reminder. Takes precedence over any live check-in unconditionally: a
-// reminder becoming due always wins, it no longer defers to a check-in
-// that's currently showing. Only ever called on a genuine RTC-timer
-// wake (both call sites gate on wake_reason == "timer"), which is what
-// keeps this safe to also use for the display-override decision --
-// s_last_announced_reminder_id would otherwise risk being set by a
-// PWR-tap sync, silently suppressing the real timer-wake chime later.
-static bool handle_due_reminder(const sync_soonest_reminder_t &soonest) {
-    if (!soonest.have_reminder) {
-        return false;
-    }
-    int64_t now_epoch = time(nullptr);
-    if (soonest.due_at > now_epoch) {
-        return false; // not due yet -- alarm scheduling wakes early for it
-    }
-    if (strncmp(soonest.id, s_last_announced_reminder_id, sizeof(s_last_announced_reminder_id)) == 0) {
-        return false; // already chimed for this exact reminder id
-    }
+#define ALARM_RING_MAX_MS (5 * 60 * 1000)
+#define ALARM_RING_GAP_MS 3000
 
-    ESP_LOGI(TAG, "reminder due: playing chime for id=%s", soonest.id);
-    play_reminder_chime(soonest.alert_sound_id, soonest.alert_sound_volume);
-    strncpy(s_last_announced_reminder_id, soonest.id, sizeof(s_last_announced_reminder_id) - 1);
-    s_last_announced_reminder_id[sizeof(s_last_announced_reminder_id) - 1] = '\0';
-    return true;
-}
+// Puts the event on screen and repeats the chime until BOOT is pressed, for at
+// most ALARM_RING_MAX_MS. Returns whether it was pressed.
+static bool ring_until_stopped(const sync_alarm_t &alarm) {
+    // See record_until_stopped(): without this the button's interrupt never fires.
+    rtc_gpio_deinit(BOOT_BUTTON_PIN);
+    s_stop_ringing = false;
+    Button stop_button(BOOT_BUTTON_PIN, /*active_high=*/false);
+    stop_button.OnPressDown([]() { s_stop_ringing = true; });
 
-// Soonest-due entry (past or future) in the compact RTC-persisted cache --
-// same shape as sync_soonest_reminder_t so it can feed straight into
-// handle_due_reminder() and, when overriding a live check-in on screen,
-// straight into a next_item_t for drawing too.
-static sync_soonest_reminder_t find_soonest_cached_reminder(void) {
-    sync_soonest_reminder_t result = {};
-    for (int i = 0; i < s_pending_reminders_count; i++) {
-        if (!result.have_reminder || s_pending_reminders[i].due_at < result.due_at) {
-            result.have_reminder = true;
-            result.due_at = s_pending_reminders[i].due_at;
-            strncpy(result.id, s_pending_reminders[i].id, sizeof(result.id) - 1);
-            result.id[sizeof(result.id) - 1] = '\0';
-            strncpy(result.message, s_pending_reminders[i].message, sizeof(result.message) - 1);
-            result.message[sizeof(result.message) - 1] = '\0';
-            strncpy(result.alert_sound_id, s_pending_reminders[i].alert_sound_id, sizeof(result.alert_sound_id) - 1);
-            result.alert_sound_id[sizeof(result.alert_sound_id) - 1] = '\0';
-            result.alert_sound_volume = s_pending_reminders[i].alert_sound_volume;
+    eink_show_alarm(alarm);
+
+    int64_t ring_until_us = esp_timer_get_time() + (int64_t)ALARM_RING_MAX_MS * 1000;
+    while (!s_stop_ringing && esp_timer_get_time() < ring_until_us) {
+        play_chime(alarm.alert_sound_id, alarm.alert_sound_volume, ALARM_VOLUME_PERCENT);
+        for (int waited_ms = 0; waited_ms < ALARM_RING_GAP_MS && !s_stop_ringing; waited_ms += 50) {
+            vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
-    return result;
+    bool pressed = s_stop_ringing;
+    s_stop_ringing = false;
+
+    // BOOT is also the wake pin for push-to-talk: going to sleep while it is
+    // still held would start a recording. Bounded so that a stuck button can't
+    // hang the device.
+    for (int waited_ms = 0; gpio_get_level(BOOT_BUTTON_PIN) == 0 && waited_ms < 5000; waited_ms += 50) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    ESP_LOGI(TAG, "alarm %s: %s", alarm.id, pressed ? "stopped with BOOT" : "nobody stopped it");
+    return pressed;
 }
 
-// Shared tail for both the full-sync cycle and reminder-only wakes:
-// decides the next alarm from cached reminder data + the known sync
-// deadline, persists whether the next "timer" wake should be the
-// lightweight reminder-only path, and sleeps. Never returns.
+struct ring_result_t {
+    bool rang_event;
+    // Set when a reminder chimed: it takes over the screen from a live check-in.
+    bool rang_reminder;
+    next_item_t reminder;
+};
+
+// Rings every alarm in s_alarms that is due and hasn't rung yet, soonest first.
+// An alarm a few seconds away counts as due: the RTC alarm can't be set closer
+// than that, and the ESP32's own clock drifts a little in deep sleep.
+static void ring_due_alarms(ring_result_t *result) {
+    while (true) {
+        int64_t now = time(nullptr);
+        int i = sync_next_alarm(s_alarms, s_alarms_count, s_handled_alarm_ids, HANDLED_ALARMS_MAX, now);
+        if (i < 0 || s_alarms[i].due_at > now + SYNC_MIN_ALARM_INTERVAL_SECONDS) {
+            return;
+        }
+        const sync_alarm_t &alarm = s_alarms[i];
+        ESP_LOGI(TAG, "alarm due: id=%s event=%d", alarm.id, alarm.is_event);
+        strlcpy(s_handled_alarm_ids[s_handled_alarm_next_slot], alarm.id, SYNC_STR_ID_LEN);
+        s_handled_alarm_next_slot = (s_handled_alarm_next_slot + 1) % HANDLED_ALARMS_MAX;
+
+        if (alarm.is_event) {
+            result->rang_event = true;
+            if (ring_until_stopped(alarm) && s_pending_ack_count < SYNC_MAX_ALARMS) {
+                strlcpy(s_pending_ack_ids[s_pending_ack_count++], alarm.id, SYNC_STR_ID_LEN);
+            }
+        } else {
+            play_chime(alarm.alert_sound_id, alarm.alert_sound_volume, CHIME_VOLUME_PERCENT);
+            result->rang_reminder = true;
+            result->reminder.have_next = true;
+            result->reminder.is_event = false;
+            result->reminder.at = alarm.due_at;
+            strlcpy(result->reminder.label, alarm.title, sizeof(result->reminder.label));
+        }
+    }
+}
+
+// Shared tail for both the full-sync cycle and reminder wakes: decides the
+// next wake from s_alarms + the known sync deadline, persists which of the two
+// it is for, and sleeps. Never returns.
 static void schedule_next_wake_and_sleep(pcf85063a_dev_t *rtc_dev) {
     int64_t now_epoch = time(nullptr);
-    sync_soonest_reminder_t soonest = find_soonest_cached_reminder();
-    bool have_future_reminder = soonest.have_reminder && soonest.due_at > now_epoch;
-    int64_t seconds_until_reminder = have_future_reminder ? (soonest.due_at - now_epoch) : 0;
+    int next_alarm = sync_next_alarm(s_alarms, s_alarms_count, s_handled_alarm_ids, HANDLED_ALARMS_MAX, now_epoch);
+    int64_t seconds_until_alarm = next_alarm >= 0 ? (s_alarms[next_alarm].due_at - now_epoch) : 0;
 
     int64_t seconds_until_sync = (s_next_full_sync_at > 0)
         ? (s_next_full_sync_at - now_epoch)
@@ -1592,47 +1635,39 @@ static void schedule_next_wake_and_sleep(pcf85063a_dev_t *rtc_dev) {
               s_consecutive_full_sync_failures,
               MAX_SYNC_FAILURE_BACKOFF_SECONDS);
 
-    bool is_reminder_wake = false;
+    bool is_alarm_wake = false;
     int interval = sync_effective_alarm_interval_seconds(
-        (int)seconds_until_sync, have_future_reminder, seconds_until_reminder,
-        SYNC_MIN_ALARM_INTERVAL_SECONDS, &is_reminder_wake);
+        (int)seconds_until_sync, next_alarm >= 0, seconds_until_alarm,
+        SYNC_MIN_ALARM_INTERVAL_SECONDS, &is_alarm_wake);
 
-    s_next_wake_is_reminder_only = is_reminder_wake;
-    ESP_LOGI(TAG, "next wake in %ds (%s)", interval, is_reminder_wake ? "reminder-only" : "full sync");
+    s_next_wake_is_alarm = is_alarm_wake;
+    ESP_LOGI(TAG, "next wake in %ds (%s)", interval, is_alarm_wake ? "alarm" : "full sync");
     rtc_schedule_alarm(rtc_dev, interval);
     enter_deep_sleep(); // never returns
 }
 
-// F9: the lightweight path for a "timer" wake that was scheduled
-// specifically for an upcoming reminder (s_next_wake_is_reminder_only).
-// No wifi, no /device/sync -- just chime (if still due and not already
-// announced) and reschedule from whatever was cached at the last full
-// sync. The one exception: if the reminder just activated *and* a live
-// check-in was showing, this redraws the screen to show the reminder
-// instead (using cached weather + a fresh local battery read -- no
-// network involved either way), overriding the check-in. That's the
-// only case that touches ADC/e-ink here; the common case (no check-in
-// showing) stays exactly as cheap as before. Never returns.
-static void handle_reminder_only_wake(pcf85063a_dev_t *rtc_dev) {
-    sync_soonest_reminder_t soonest = find_soonest_cached_reminder();
-    bool activated = handle_due_reminder(soonest);
+// F9: a "timer" wake that was scheduled for an alarm (s_next_wake_is_alarm).
+// After an event alarm this returns, and app_main goes on with a full sync:
+// that reports the BOOT press and puts the normal screen back. After only
+// reminders it goes straight back to sleep with no wifi, to stay cheap -- the
+// one extra is that a reminder takes over the screen from a live check-in,
+// drawn from cached weather and a fresh battery reading.
+static void handle_alarm_wake(pcf85063a_dev_t *rtc_dev) {
+    ring_result_t rang = {};
+    ring_due_alarms(&rang);
+    if (rang.rang_event) {
+        return;
+    }
 
-    if (activated && s_last_screen.valid && s_last_screen.is_checkin) {
+    if (rang.rang_reminder && s_last_screen.valid && s_last_screen.is_checkin) {
         BoardAdc_Init();
         uint8_t battery_pct = Get_Batterylevel();
 
-        next_item_t reminder_item = {};
-        reminder_item.have_next = true;
-        reminder_item.is_event = false;
-        reminder_item.at = soonest.due_at;
-        strncpy(reminder_item.label, soonest.message, sizeof(reminder_item.label) - 1);
-        reminder_item.label[sizeof(reminder_item.label) - 1] = '\0';
-
-        draw_reminder_override_screen(s_last_screen.has_weather, s_last_screen.weather, battery_pct, reminder_item);
-        ESP_LOGI(TAG, "e-ink render done (reminder-override, reminder-only wake)");
+        draw_reminder_override_screen(s_last_screen.has_weather, s_last_screen.weather, battery_pct, rang.reminder);
+        ESP_LOGI(TAG, "e-ink render done (reminder-override, alarm wake)");
 
         s_last_screen.is_checkin = false;
-        s_last_screen.next = reminder_item;
+        s_last_screen.next = rang.reminder;
     }
 
     schedule_next_wake_and_sleep(rtc_dev); // never returns
@@ -2646,21 +2681,19 @@ extern "C" void app_main(void) {
 
     // I2C bus is shared by the RTC and the SHTC3 sensor (the audio codec
     // manages its own separate I2C init internally). Brought up here,
-    // ahead of the F9 reminder-only branch below, since that branch still
+    // ahead of the F9 alarm branch below, since that branch still
     // needs the RTC (to read "now" and reschedule the alarm) even though
     // it skips everything else in this section.
     I2cMasterBus *i2c_bus = I2cMasterBus::requestInstance(ESP32_I2C_SCL_PIN, ESP32_I2C_SDA_PIN, ESP32_I2C_DEV_NUM);
     pcf85063a_dev_t rtc_dev;
     ESP_ERROR_CHECK(pcf85063a_init(&rtc_dev, i2c_bus->Get_I2cBusHandle(), PCF85063A_ADDRESS));
 
-    // F9: a "timer" wake scheduled specifically for an upcoming reminder
-    // skips wifi/sync entirely -- just chime and reschedule. Distinguished
-    // from a normal poll-interval "timer" wake via
-    // s_next_wake_is_reminder_only, since the PCF85063 has only one
-    // hardware alarm register and can't tell firmware *why* it fired.
-    // Never returns if taken.
-    if (strcmp(wake_reason, "timer") == 0 && s_next_wake_is_reminder_only) {
-        handle_reminder_only_wake(&rtc_dev);
+    // F9: a "timer" wake scheduled for an alarm rings first. Distinguished from
+    // a normal poll-interval "timer" wake via s_next_wake_is_alarm, since the
+    // PCF85063 has only one hardware alarm register and can't tell firmware
+    // *why* it fired. Returns only when an event alarm rang.
+    if (strcmp(wake_reason, "timer") == 0 && s_next_wake_is_alarm) {
+        handle_alarm_wake(&rtc_dev);
     }
 
     // The unused temp/humidity sensor stays asleep through deep sleep, so
@@ -2692,6 +2725,10 @@ extern "C" void app_main(void) {
     bool have_fresh_snapshot = false;
 
     if (wifi_ok) {
+        // Before the sync: the backend escalates to the phone if it doesn't
+        // hear about a press in time.
+        flush_pending_alarm_acks();
+
         // 32KiB, up from a prior 8192 -- that was tight even before this
         // feature (8 checkins/reminders/calendar_events at up to 256
         // bytes of text each can already approach ~9-10KB combined), and
@@ -2762,7 +2799,7 @@ extern "C" void app_main(void) {
 
     // Flush now that wifi's state for this cycle is known -- catches
     // whatever's pending from this cycle's own sync_failed/truncated
-    // above, or from an earlier network-free reminder-only wake (F9).
+    // above, or from an earlier network-free reminder wake (F9).
     // No-op (and no wifi assumption needed) if nothing is pending.
     if (wifi_ok) {
         flush_pending_device_error(reset_reason, wake_reason, battery_mv, battery_pct);
@@ -2785,44 +2822,31 @@ extern "C" void app_main(void) {
     // via F8 hardware testing that silently leaving the old screen up
     // with zero indication gives no visible signal of a real wifi/backend
     // problem.
-    sync_soonest_reminder_t soonest_reminder = {};
-    bool reminder_activated = false;
     s_consecutive_full_sync_failures = have_fresh_snapshot ? 0 : (s_consecutive_full_sync_failures + 1);
+
+    // A missing or malformed section keeps the cached alarms, like a failed sync.
+    if (have_fresh_snapshot && snap->alarms_valid) {
+        s_alarms_count = snap->alarms_count;
+        memcpy(s_alarms, snap->alarms, sizeof(s_alarms));
+    }
+
+    // F9: whatever came due while this cycle was busy, or was already due when
+    // the backend sent it. Also after a failed sync, from the cache -- an alarm
+    // must not depend on the network. Before rendering, because an event alarm
+    // draws its own screen and a reminder can override a live check-in.
+    ring_result_t rang = {};
+    ring_due_alarms(&rang);
+    if (rang.rang_event && wifi_ok) {
+        flush_pending_alarm_acks();
+    }
+
     if (have_fresh_snapshot) {
-        // F9: computed (and, on a timer wake, acted on) *before* rendering
-        // -- eink_render() needs to know whether a reminder just activated
-        // so it can override a live check-in on screen with it, and
-        // chiming/dedup-marking has to happen exactly once, not split
-        // across a pre-render and post-render pass.
-        soonest_reminder = sync_find_soonest_reminder(snap);
-        if (strcmp(wake_reason, "timer") == 0) {
-            reminder_activated = handle_due_reminder(soonest_reminder);
-        }
-
-        eink_render(*snap, battery_pct, reminder_activated ? &soonest_reminder : nullptr);
-
-        // F9: re-cache reminders (id+message+due_at) for reminder-only
-        // wakes between now and the next full sync.
-        if (snap->reminders_valid) {
-            s_pending_reminders_count = snap->reminders_count < SYNC_MAX_REMINDERS ? snap->reminders_count : SYNC_MAX_REMINDERS;
-            for (int i = 0; i < s_pending_reminders_count; i++) {
-                strncpy(s_pending_reminders[i].id, snap->reminders[i].id, sizeof(s_pending_reminders[i].id) - 1);
-                s_pending_reminders[i].id[sizeof(s_pending_reminders[i].id) - 1] = '\0';
-                strncpy(s_pending_reminders[i].message, snap->reminders[i].message, sizeof(s_pending_reminders[i].message) - 1);
-                s_pending_reminders[i].message[sizeof(s_pending_reminders[i].message) - 1] = '\0';
-                s_pending_reminders[i].due_at = snap->reminders[i].due_at;
-                sync_resolve_alert_sound(snap, &snap->reminders[i], s_pending_reminders[i].alert_sound_id,
-                                          sizeof(s_pending_reminders[i].alert_sound_id), &s_pending_reminders[i].alert_sound_volume);
-            }
-        } else {
-            s_pending_reminders_count = 0;
-        }
+        eink_render(*snap, battery_pct, rang.rang_reminder ? &rang.reminder : nullptr);
     } else {
         ESP_LOGW(TAG, "sync failed this cycle -- showing last-known screen with a SYNC FAILED notice");
         eink_render_last_known(battery_pct, "SYNC FAILED");
-        // s_pending_reminders deliberately left untouched on failure -- keep
-        // using the last known-good reminder timing rather than discarding
-        // it. s_next_full_sync_at is different: it's an *absolute* deadline
+        // s_alarms deliberately left untouched on failure -- keep using the
+        // last known-good alarms rather than discarding them. s_next_full_sync_at is different: it's an *absolute* deadline
         // (not a duration like s_last_known_good_poll_interval), so it was
         // already ~now by the time this cycle woke up for it. Left
         // untouched, every wake after a failure would compute

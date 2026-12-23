@@ -1,12 +1,19 @@
+import logging
 import os
-import re
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as dtime
+from typing import Callable, Optional
 
+import recurring_ical_events
 import requests
 from dateutil.rrule import rrulestr
+from icalendar import Calendar
 from requests.auth import HTTPBasicAuth
+
+from agent.settings import settings
+
+logger = logging.getLogger(__name__)
 
 # ==========================================
 # CONFIGURATION
@@ -22,135 +29,135 @@ PASSWORD = os.getenv("CALDAV_PASSWORD")
 BASE_URL = CALDAV_URL if (CALDAV_URL or "").endswith("/") else f"{CALDAV_URL}/"
 AUTH = HTTPBasicAuth(USERNAME, PASSWORD)
 
+_ICS_UTC_FORMAT = "%Y%m%dT%H%M%SZ"
+_EDGE = timedelta(days=1)
+
+# Called after every change this app makes to the calendar, so an event's
+# alarms are worked out at once rather than at the next poll (main.py sets it).
+on_change: Optional[Callable[[], None]] = None
+
+
+def _changed() -> None:
+    if on_change is None:
+        return
+    try:
+        on_change()
+    except Exception:
+        logger.exception("Calendar change hook failed")
+
 # ==========================================
 # HELPER UTILITIES
 # ==========================================
-def parse_ics(ics_text):
-    """
-    Parses raw iCalendar text into a clean dictionary.
-    Perfect for handing structured data directly to an LLM context.
+def _to_utc(value: datetime) -> datetime:
+    """A time with no zone at all ("floating", RFC 5545 3.3.5) means local
+    time wherever you are, so it is read in the Settings timezone."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=settings.zoneinfo())
+    return value.astimezone(timezone.utc)
 
-    "alarms" collects each VALARM's raw relative TRIGGER value (e.g.
-    "-PT30M") — a reminder set via the calendar app's own UI, not
-    something created through this codebase. An absolute (DATE-TIME)
-    trigger, or one relative to DTEND rather than DTSTART, won't match
-    the plain "TRIGGER" key check below and is silently skipped rather
-    than guessed at — see parse_ics_duration.
-    """
-    event_details = {"alarms": [], "generated": False}
 
-    # 1. Unfold lines (iCalendar spec standardizes splitting long lines with CRLF + Space)
-    unfolded_text = ics_text.replace("\r\n ", "").replace("\n ", "")
+def _local_midnight(day: date) -> datetime:
+    return datetime.combine(day, dtime.min, tzinfo=settings.zoneinfo())
 
-    in_valarm = False
-    for line in unfolded_text.splitlines():
-        if not line or ":" not in line:
+
+def _alarm_minutes(component, start: datetime, end: datetime) -> list[int]:
+    """The event's own reminders as minutes before its start, longest first.
+    One set for after the start is dropped: it can't warn of anything."""
+    minutes = set()
+    for alarm in component.walk("VALARM"):
+        trigger = alarm.get("TRIGGER")
+        if trigger is None:
             continue
+        if isinstance(trigger.dt, timedelta):
+            base = end if str(trigger.params.get("RELATED", "")).upper() == "END" else start
+            due = base + trigger.dt
+        else:
+            due = _to_utc(trigger.dt)
+        before = round((start - due).total_seconds() / 60)
+        if before >= 0:
+            minutes.add(before)
+    return sorted(minutes, reverse=True)
 
-        # Split only on the first colon to preserve colons inside descriptions/URLs
-        key, value = line.split(":", 1)
-        key = key.strip()
-        value = value.strip().replace(r"\,", ",").replace(r"\;", ";") # Unescape punctuation
 
-        if key == "BEGIN" and value == "VALARM":
-            in_valarm = True
+def _event_dict(component) -> dict:
+    """One VEVENT as the plain dict the rest of the app uses.
+
+    Timed events have "start"/"end" as UTC "YYYYMMDDTHHMMSSZ" strings whatever
+    zone the calendar app wrote them in. All-day events have "all_day": True
+    and "YYYYMMDD" dates, where "end" is the day after the last one."""
+    event = {
+        "alarm_minutes": [],
+        "all_day": False,
+        # X-GENERATED-BLOCK marks a sprint/break block written by
+        # agent/tools/planning.py, as opposed to a real appointment.
+        "generated": str(component.get("X-GENERATED-BLOCK", "")).strip().upper() == "TRUE",
+    }
+    for key in ("SUMMARY", "DESCRIPTION", "LOCATION", "UID"):
+        if key in component:
+            event[key.lower()] = str(component[key])
+    if "RRULE" in component:
+        event["rrule"] = component["RRULE"].to_ical().decode()
+
+    start = component.start
+    end = component.end
+    if not isinstance(start, datetime):
+        event["all_day"] = True
+        event["start"], event["end"] = f"{start:%Y%m%d}", f"{end:%Y%m%d}"
+        begins, finishes = _local_midnight(start), _local_midnight(end)
+    else:
+        begins, finishes = _to_utc(start), _to_utc(end)
+        event["start"], event["end"] = begins.strftime(_ICS_UTC_FORMAT), finishes.strftime(_ICS_UTC_FORMAT)
+    event["alarm_minutes"] = _alarm_minutes(component, begins, finishes)
+    return event
+
+
+def parse_ics(ics_text) -> dict:
+    """The event in one calendar resource, as a plain dict (see _event_dict).
+    For a repeating event this is the series itself, not one occurrence."""
+    events = Calendar.from_ical(ics_text).walk("VEVENT")
+    master = next((e for e in events if "RECURRENCE-ID" not in e), events[0])
+    return _event_dict(master)
+
+
+def event_bounds(event: dict) -> tuple[datetime, datetime]:
+    """(start, end) of an event dict as aware datetimes; an all-day event runs
+    from local midnight to local midnight."""
+    if event.get("all_day"):
+        first, last = (datetime.strptime(event[k], "%Y%m%d").date() for k in ("start", "end"))
+        return _local_midnight(first), _local_midnight(last)
+    start = _parse_ics_datetime(event["start"])
+    return start, _parse_ics_datetime(event.get("end")) or start
+
+
+def _events_in_resource(ics_text: str, range_start: datetime, range_end: datetime) -> list[dict]:
+    """Every occurrence in one calendar resource that overlaps the range.
+    CalDAV returns a repeating event once, as the whole series, so its
+    occurrences (with any moved or skipped ones) are worked out here."""
+    calendar = Calendar.from_ical(ics_text)
+    rules = {str(e.get("UID")): e["RRULE"] for e in calendar.walk("VEVENT") if "RRULE" in e}
+    found = []
+    # A day either side: all-day and floating events have no zone, so the
+    # library places them by UTC. event_bounds then decides precisely.
+    for component in recurring_ical_events.of(calendar).between(range_start - _EDGE, range_end + _EDGE):
+        if str(component.get("STATUS", "")).upper() == "CANCELLED":
             continue
-        if key == "END" and value == "VALARM":
-            in_valarm = False
-            continue
-
-        if in_valarm:
-            if key == "TRIGGER":
-                event_details["alarms"].append(value)
-            continue
-
-        if key == "SUMMARY":
-            event_details["summary"] = value
-        elif key == "DTSTART":
-            event_details["start"] = value
-        elif key == "DTEND":
-            event_details["end"] = value
-        elif key == "DESCRIPTION":
-            event_details["description"] = value
-        elif key == "LOCATION":
-            event_details["location"] = value
-        elif key == "UID":
-            event_details["uid"] = value
-        elif key == "RRULE":
-            event_details["rrule"] = value
-        elif key == "X-GENERATED-BLOCK":
-            # Custom X- property (RFC 5545 §3.8.8.2 allows arbitrary
-            # experimental properties) — marks a VEVENT created by
-            # agent/tools/planning.py's generate_schedule_blocks so
-            # jobs/device_sync.py can tell a schedule block apart from a
-            # real appointment, e.g. for the e-ink active/next view.
-            event_details["generated"] = value.strip().upper() == "TRUE"
-
-    return event_details
+        event = _event_dict(component)
+        rule = rules.get(event.get("uid"))
+        if rule is not None:
+            event["rrule"] = rule.to_ical().decode()
+        start, end = event_bounds(event)
+        if start < range_end and (end > range_start or start >= range_start):
+            found.append(event)
+    return found
 
 
-def _parse_ics_datetime(value: str) -> Optional[datetime]:
-    """Parses an RFC 5545 UTC DATE-TIME value ('YYYYMMDDTHHMMSSZ', the only
-    shape this codebase ever writes — see utils/datetime.py's text_to_utc)
-    into an aware UTC datetime. Returns None for anything else (e.g. a
-    DATE-only all-day value), which callers treat as "can't expand."""
+def _parse_ics_datetime(value: Optional[str]) -> Optional[datetime]:
+    """An event dict's UTC start/end as an aware datetime; None for an all-day
+    event's date."""
     try:
-        return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        return datetime.strptime(value, _ICS_UTC_FORMAT).replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
         return None
-
-
-def _expand_recurring_event(event: dict, range_start: datetime, range_end: datetime) -> list:
-    """Expands one recurring VEVENT into its individual occurrences that
-    fall within [range_start, range_end]. Needed because CalDAV's
-    time-range REPORT filter matches the master resource as a whole (RFC
-    4791 9.9 has the server consider the full recurrence set when
-    deciding *whether* it matches) — it doesn't return one XML response
-    per occurrence, so occurrence expansion happens on this side."""
-    dtstart = _parse_ics_datetime(event.get("start", ""))
-    if dtstart is None:
-        return [event]
-
-    try:
-        rule = rrulestr(f"RRULE:{event['rrule']}", dtstart=dtstart)
-    except (ValueError, TypeError):
-        return [event]
-
-    dtend = _parse_ics_datetime(event.get("end", ""))
-    duration = (dtend - dtstart) if dtend else None
-
-    occurrences = []
-    for occ_start in rule.between(range_start, range_end, inc=True):
-        occurrence = dict(event)
-        occurrence["start"] = occ_start.strftime("%Y%m%dT%H%M%SZ")
-        if duration is not None:
-            occurrence["end"] = (occ_start + duration).strftime("%Y%m%dT%H%M%SZ")
-        occurrences.append(occurrence)
-    return occurrences
-
-
-_ICS_DURATION_PATTERN = re.compile(
-    r"^(?P<sign>[+-])?P"
-    r"(?:(?P<days>\d+)D)?"
-    r"(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
-)
-
-
-def parse_ics_duration(value: str) -> Optional[timedelta]:
-    """
-    Parses an RFC 5545 DURATION value (as used in a VALARM's TRIGGER,
-    e.g. "-PT30M" = 30 minutes before the thing it's attached to) into a
-    timedelta. Returns None if it doesn't match the expected format.
-    """
-    match = _ICS_DURATION_PATTERN.match(value.strip())
-    if not match or not any(match.group(g) for g in ("days", "hours", "minutes", "seconds")):
-        return None
-    sign = -1 if match.group("sign") == "-" else 1
-    days = int(match.group("days") or 0)
-    hours = int(match.group("hours") or 0)
-    minutes = int(match.group("minutes") or 0)
-    seconds = int(match.group("seconds") or 0)
-    return sign * timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
 
 
 # ==========================================
@@ -195,7 +202,7 @@ def _escape_ics_text(value):
     )
 
 
-def create_or_update_event(uid, summary, start_iso, end_iso, description="", location="", rrule=None, generated=False):
+def create_or_update_event(uid, summary, start_iso, end_iso, description="", location="", rrule=None, generated=False, alarm_minutes=()):
     """
     Creates or updates an event. `rrule` is an RFC 5545 RRULE value (e.g.
     "FREQ=WEEKLY;BYDAY=MO,WE,FR") for a repeating event, or None for a
@@ -208,6 +215,10 @@ def create_or_update_event(uid, summary, start_iso, end_iso, description="", loc
     appointment — written as a custom X-GENERATED-BLOCK property, read
     back by parse_ics. Never pass True for a user-requested event
     (add_calendar_event never sets it).
+
+    `alarm_minutes` are the event's own reminders, in minutes before it
+    starts. An update should pass the ones the event already has, or they are
+    dropped like any other omitted field.
     """
     url = f"{BASE_URL}{uid}.ics"
 
@@ -242,6 +253,12 @@ def create_or_update_event(uid, summary, start_iso, end_iso, description="", loc
     if generated:
         ics_lines.append("X-GENERATED-BLOCK:TRUE")
 
+    for minutes in alarm_minutes:
+        ics_lines.extend([
+            "BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{_escape_ics_text(summary)}",
+            f"TRIGGER:-PT{minutes}M", "END:VALARM",
+        ])
+
     ics_lines.extend(["END:VEVENT", "END:VCALENDAR"])
     
     ics_body = "\r\n".join(ics_lines)  # iCalendar spec prefers CRLF line endings
@@ -250,6 +267,7 @@ def create_or_update_event(uid, summary, start_iso, end_iso, description="", loc
     response = requests.put(url, data=ics_body, headers=headers, auth=AUTH)
     
     if response.status_code in [201, 204]:
+        _changed()
         return {"success": True, "message": "Event saved successfully."}
     return {"success": False, "error": response.text}
 
@@ -283,6 +301,7 @@ def delete_event(uid):
     # describing the one deleted resource) — confirmed against a live
     # instance, both mean the delete succeeded.
     if response.status_code in (200, 204):
+        _changed()
         return {"success": True, "message": "Event deleted successfully."}
     elif response.status_code == 404:
         return {"success": False, "message": "Event did not exist."}
@@ -294,7 +313,17 @@ def get_events_in_range(start_iso, end_iso):
     [QUERY RANGE]
     Queries the calendar for any events falling within a specific time range.
     Timestamps must be in UTC format: 'YYYYMMDDTHHMMSSZ'
+
+    Repeating events come back as one entry per occurrence. Events marked
+    cancelled are left out. The result is unsorted.
     """
+    range_start = _parse_ics_datetime(start_iso)
+    range_end = _parse_ics_datetime(end_iso)
+    # The server also places zoneless events by UTC, so ask for a day either
+    # side and let _events_in_resource apply the real range.
+    query_start = (range_start - _EDGE).strftime(_ICS_UTC_FORMAT)
+    query_end = (range_end + _EDGE).strftime(_ICS_UTC_FORMAT)
+
     # WebDAV REPORT XML payload targeting specific time-ranges
     xml_payload = f"""<?xml version="1.0" encoding="utf-8" ?>
     <C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
@@ -305,7 +334,7 @@ def get_events_in_range(start_iso, end_iso):
         <C:filter>
             <C:comp-filter name="VCALENDAR">
                 <C:comp-filter name="VEVENT">
-                    <C:time-range start="{start_iso}" end="{end_iso}"/>
+                    <C:time-range start="{query_start}" end="{query_end}"/>
                 </C:comp-filter>
             </C:comp-filter>
         </C:filter>
@@ -329,18 +358,16 @@ def get_events_in_range(start_iso, end_iso):
         'c': 'urn:ietf:params:xml:ns:caldav'
     }
     
-    range_start = _parse_ics_datetime(start_iso)
-    range_end = _parse_ics_datetime(end_iso)
-
     events_list = []
     for response_node in root.findall('d:response', namespaces):
-        calendar_data = response_node.find('.//c:calendar-data', namespaces).text
-        if not calendar_data:
+        node = response_node.find('.//c:calendar-data', namespaces)
+        if node is None or not node.text:
             continue
-        parsed = parse_ics(calendar_data)
-        if parsed.get("rrule") and range_start and range_end:
-            events_list.extend(_expand_recurring_event(parsed, range_start, range_end))
-        else:
-            events_list.append(parsed)
+        try:
+            events_list.extend(_events_in_resource(node.text, range_start, range_end))
+        except Exception:
+            # One unreadable entry must not hide the rest of the calendar.
+            href = response_node.findtext('d:href', namespaces=namespaces)
+            logger.exception("Skipping a calendar entry that could not be read: %s", href)
 
     return {"success": True, "events": events_list}

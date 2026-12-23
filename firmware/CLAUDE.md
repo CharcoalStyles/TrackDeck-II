@@ -40,18 +40,17 @@ A dual-purpose device, one physical board (Waveshare ESP32-S3-ePaper-1.54 V2, no
 2. **Periodic deep-sleep sync + eink display** — wakes on an RTC alarm, pulls a 24h snapshot
    (check-ins, reminders, calendar events, weather) from the backend, renders it to the eink
    display, goes back to sleep.
-3. **Exact-time reminder wake + chime** (F9) — the device also wakes itself for a reminder's
-   exact `due_at`, independent of the regular poll interval, and plays a short chime through
-   the speaker. This wake never performs a network sync — it works entirely from a compact
-   reminder cache refreshed at the last full sync, so it costs no wifi/backend round-trip.
+3. **Exact-time alarms** (F9) — the device wakes itself for each entry of `alarms`, independent of
+   the poll interval, from a cache of 8 in RTC memory (`s_alarms`), so they ring with wifi or the
+   backend down. An event rings until BOOT is pressed, for at most 5 minutes, then the device does
+   a full sync and acknowledges it (`POST /device/alarm/{id}/ack`); a reminder chimes once and goes
+   straight back to sleep without wifi.
 
-**Priority framing**: for check-ins and calendar events, this device is a display/input
-surface, not the delivery mechanism — the backend's own scheduler and push notifications (to
-the user's phone) are what actually fire those, regardless of whether this device is online.
-Reminders are the one exception: this device wakes and chimes for them directly (F9), in
-addition to whatever the backend/phone side does. For everything else, a sync failure or
-stale display is a degraded UX, never a missed reminder. Firmware must never let a retry
-loop, crash, or sync failure burn battery or brick the device.
+**Priority framing**: alarms are the one thing this device delivers itself; the backend pushes to
+the phone as well, and pushes again louder when an event alarm isn't acknowledged. Check-ins and
+everything else here are display and input only, so a sync failure or stale display is a degraded
+UX, never a missed alarm. Firmware must never let a retry loop, crash, or sync failure burn battery
+or brick the device.
 
 ## Backend network contract (see ESP32_FIRMWARE_SPEC.md for full detail)
 
@@ -64,9 +63,9 @@ loop, crash, or sync failure burn battery or brick the device.
   from the `config` flash partition the dashboard writes (`components/device_config`, encoded by
   `backend/utils/firmware.py`; change both together), or from `main/secrets.h` if one was compiled
   in. The Docker/dashboard build must never contain a `secrets.h`.
-- Three endpoints, all requiring the `auth` header:
+- Four endpoints, all requiring the `auth` header:
   - `POST /device/sync` — main sync call, every wake. Sends optional telemetry (battery_mv,
-    wake_reason, firmware_version, rssi_dbm, time_awake_ms, reset_reason), receives a full
+    wake_reason, firmware_version, rssi_dbm, time_awake_ms, reset_reason, supports_alarms), receives a full
     24h snapshot (no delta/cursor concept — always a complete replace). Apply
     `timezone.posix` via `setenv("TZ", ...); tzset();`, correct RTC from `now`, schedule next
     wake at `now + poll_interval_seconds` (server-controlled, always use the freshest value).
@@ -80,6 +79,8 @@ loop, crash, or sync failure burn battery or brick the device.
     bounded-retry loop within a single wake, unlike `/device/sync` below) — a failed attempt is
     instead persisted to `/sdcard/pending_voice/` and retried, one attempt each, on every later
     wake that has wifi. See the "Explicit non-goals for v1" section for the queue's bounds.
+  - `POST /device/alarm/{alarm_id}/ack` — BOOT stopped this event alarm. No body. Drop it on a 2xx
+    or a 404, otherwise keep it and try again next cycle.
   - `POST /device/checkin/{checkin_id}/skip` — dismiss a live check-in. Note: this is
     distinct from `POST /checkin/{checkin_id}/skip` (no `/device` prefix), which is a
     different backend flow that doesn't accept the device auth token.

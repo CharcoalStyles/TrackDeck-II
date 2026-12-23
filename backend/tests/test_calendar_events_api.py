@@ -15,9 +15,11 @@ def cal(tmp_path, monkeypatch):
     monkeypatch.setenv("EVENT_LOG_DIR", str(tmp_path / "logs"))
     store = {}
 
-    def create(uid, summary, start_iso, end_iso, description="", location="", rrule=None, generated=False):
+    def create(uid, summary, start_iso, end_iso, description="", location="", rrule=None, generated=False,
+               alarm_minutes=()):
         store[uid] = {"uid": uid, "summary": summary, "start": start_iso, "end": end_iso,
-                      "description": description, "location": location, "rrule": rrule}
+                      "description": description, "location": location, "rrule": rrule,
+                      "alarm_minutes": list(alarm_minutes)}
         return {"success": True}
 
     monkeypatch.setattr(calendar_events, "create_or_update_event", create)
@@ -58,10 +60,11 @@ def test_add_validates_title_time_and_order(cal):
 def test_edit_logs_before_after_and_origin_of_the_model_made_event(cal):
     mod, store = cal
     event_log.note_artifact("calendar_event", "u1", "create")
-    mod.create_or_update_event("u1", "Lunch", "20990304T020000Z", "20990304T030000Z")
+    mod.create_or_update_event("u1", "Lunch", "20990304T020000Z", "20990304T030000Z", alarm_minutes=[45])
     out = run(mod.edit_event("u1", mod.CalendarEventEdit(title="Lunch with Sam", start="2099-03-04 14:00"), None))
     assert out == {"uid": "u1"}
     assert store["u1"]["summary"] == "Lunch with Sam"
+    assert store["u1"]["alarm_minutes"] == [45]  # the event's own reminder survives the edit
     edit = events("edit")[0]
     assert edit["artifact_type"] == "calendar_event" and edit["action"] == "update"
     assert set(edit["fields"]) == {"title", "start", "end"}  # moving the start keeps the duration

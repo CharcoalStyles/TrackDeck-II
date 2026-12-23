@@ -52,7 +52,7 @@ def test_empty_database_reads_as_empty(client):
 
 
 def test_device_sync_and_errors_show_up(client, monkeypatch):
-    async def payload():
+    async def payload(supports_alarms):
         return {}
 
     monkeypatch.setattr(main, "build_sync_payload", payload)

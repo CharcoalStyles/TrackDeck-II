@@ -185,7 +185,7 @@ Don't loosen these to "let the model decide":
 
 All on the shared APScheduler (`agent/scheduler.py`); times come from settings and reschedule live
 when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `monthly_review`,
-`bedtime_reminder`, `captures_due`, `day_start`, `calendar_reminder_sync`, plus per-item `reminder:<id>`,
+`bedtime_reminder`, `captures_due`, `day_start`, `calendar_reminder_sync`, plus per-item `reminder:<id>`, `alarm:<id>`,
 `checkin:<id>`, `checkin_expire:<id>`.
 
 - **Morning** (`jobs/morning.py`, `morning_time`) — day-ahead: today's calendar and reminders,
@@ -209,16 +209,25 @@ when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `mon
 - **Reminders** (`jobs/reminders.py`, `agent/tools/alerts.py`) — `set_reminder`/`set_timer` resolve
   relative language to an absolute local time before persisting to the `reminders` table and scheduling a
   one-shot job. Re-hydrated at startup; anything overdue fires immediately. One-off only.
-- **Calendar reminder sync** (`jobs/calendar_sync.py`) — CalDAV has no push, so poll every
-  `calendar_sync_interval_minutes` plus at startup. The event's own `VALARM` is the opt-in; keyed
-  by event UID. Only a UTC (`Z`) `DTSTART` is understood; floating/TZID starts are skipped.
+- **Calendar sync** (`jobs/calendar_sync.py`) — CalDAV has no push, so poll every
+  `calendar_sync_interval_minutes` plus at startup, plus 2 s after a write of our own
+  (`caldav_client.on_change`). Every event gets alarms, reminder or not: `utils/event_types.py`
+  guesses a type from the title and each type has default alert times (`default_event_alerts`);
+  the event's own `VALARM`s are added; a type or alert times set on the Upcoming page
+  (`event_alerts` table, keyed by UID) win over both. An all-day event gets one quiet alarm at
+  `morning_time`; schedule blocks we generated get none; an event added after its last alert
+  rings at its start.
+- **Event alarms** (`jobs/alarms.py`, `utils/alarms_store.py`) — at `due_at`: a push at priority 7,
+  and the device rings from its own cache. No `POST /device/alarm/{id}/ack` within 6 minutes: a
+  second push at priority 10. If the device can't answer (old firmware, or no sync for 30 minutes)
+  the first push is already priority 10.
 - **Day planning** is ad hoc: `routes/day_planning.py` `POST /day-plans/run` saves the tasks into that
   day's plan (`utils/plans_store.py`) and runs a `day_planning` agent turn. `utils/planning.py` orders tasks from
   task-library order hints ("before X" / "after Y").
 
 Notifications: `utils/notify.py` (Gotify) and `utils/mailer.py` (SMTP), blocking calls through
 `asyncio.to_thread`. Gotify priority 3 for routine pushes, 5 for the morning message, 7 for
-reminders and bedtime, 8 for errors.
+reminders, event alarms and bedtime, 8 for errors, 10 for an event alarm nobody stopped.
 
 ## Other features worth knowing
 
@@ -227,7 +236,9 @@ reminders and bedtime, 8 for errors.
   wifi at once. No spoken reply, no HTTP feedback to the device; outcomes surface through Gotify.
   `sync`/`one_shot` form fields exist only for dashboard testing.
 - **Device sync** — `POST /device/sync` (`jobs/device_sync.py`) is a 24h display snapshot called on
-  each deep-sleep wake; the device is a display layer, Gotify/APScheduler are the delivery path.
+  each deep-sleep wake. Its `alarms` list is what the device rings for by itself (events until BOOT
+  is pressed, reminders once); the rest is for display. Firmware that doesn't send
+  `supports_alarms` gets event alarms as `reminders` instead, so it chimes once for each.
   Optional telemetry lands in `utils/device_state.py`. `POST /device/error` is a separate channel so
   failures are reported even when sync never succeeds (30-minute per-type push cooldown; every
   occurrence is still logged).
@@ -241,10 +252,13 @@ reminders and bedtime, 8 for errors.
   `/device/sync`. Managed on the Settings page.
 - **Calendar** — plain CalDAV (`utils/caldav_client.py`), Radicale bundled.
   `routes/calendar_events.py` lets the
-  dashboard create/edit/delete events (logged as artifact/edit events). Weather is Open-Meteo.
+  dashboard create/edit/delete events (logged as artifact/edit events). Event dicts carry UTC
+  `start`/`end` whatever zone the event was written in (a floating time is in the `timezone`
+  setting), or bare dates with `all_day`. `routes/upcoming.py` lists events with their type and
+  alarms. Weather is Open-Meteo.
 - **Dashboard** (`../dashboard/`) — React + TypeScript SPA (Vite, Tailwind, TanStack Query,
   react-router) served from `DASHBOARD_DIST` (default `../dashboard/dist`) by `main.py`'s `serve_spa` catch-all (registered last). Pages:
-  Home (Today pane with day navigation + Captures), Chat (tiny), Reminders, Day planning (with the
+  Home (Today pane with day navigation + Captures), Chat (tiny), Upcoming, Reminders, Day planning (with the
   end-of-day reflection), History (read-only, `routes/history.py`), Settings (with alert sounds) and Admin (`routes/admin.py`: run a job now,
   device telemetry, device errors, writer log). `/captures` and `/reflection` redirect.
   `src/api/schema.ts` is generated from the live OpenAPI schema; `static/checkin.html` is the one
@@ -265,12 +279,12 @@ agent/
   scheduler.py             Shared APScheduler + cron trigger builders
   checkin_prompts.py       Reflection prompt bank
   tools/                   calendar, alerts, planning, weather, jot, checkin, all_tools
-jobs/                      morning, evening, reviews, bedtime, reminders, calendar_sync, checkin,
+jobs/                      morning, evening, reviews, bedtime, reminders, calendar_sync, alarms, checkin,
                            day_start, device_sync, captures_due, common (deliver/write helpers)
 utils/                     captures_store, plans_store, reviews, history, morning_context, day_context, event_log,
-                           planning, due_dates, caldav_client, datetime, db (app.db), *_store.py, notify, mailer,
+                           planning, due_dates, caldav_client, event_types, datetime, db (app.db), *_store.py, notify, mailer,
                            llm_client, lmstudio_client, transcription, writer_log
-routes/                    today, history, captures, calendar_events, day_planning, task_library,
+routes/                    today, history, captures, calendar_events, upcoming, day_planning, task_library,
                            reflection, alert_sounds, transcribe, admin
 static/                    checkin.html + theme.css + voiceInput.js
 tests/                     pytest suite
@@ -300,7 +314,7 @@ from `backend/`; a `backend/.env` would shadow it); Docker reads the root `.env.
   `morning_time`, `checkin_start_time`, `wake_time` (default start of a generated day schedule only),
   `evening_time`, `bedtime`, `latest_checkin_time`, `weekly_review_time`,
   `monthly_review_timing`, `monthly_review_evening_time`, `monthly_review_morning_time`,
-  `daily_commentary`, `weather_enabled`, `calendar_sync_interval_minutes`,
+  `daily_commentary`, `weather_enabled`, `calendar_sync_interval_minutes`, `default_event_alerts`,
   `device_poll_interval_seconds`, `max_history_tokens`, `email_to`, `public_base_url`, `gotify_url`,
   `gotify_token`, `chime_alert_sound_id`,
   `lmstudio_chat_model`, `lmstudio_writer_model`. See `agent/settings.py` for bounds and which
@@ -308,6 +322,7 @@ from `backend/`; a `backend/.env` would shadow it); Docker reads the root `.env.
 
 ## Known limitations (true today, not proposals — don't "fix" without asking)
 
-- A floating or TZID-local `DTSTART` is skipped by the calendar reminder sync.
+- Changing one occurrence of a repeating event's alerts changes them for the whole series.
+- An all-day event can only be edited in a calendar app.
 - Most feature code (check-ins, alert sounds, calendar sync, device sync) is covered only at the
   unit/route level; the full voice and hardware path has been verified by hand, not in the suite.

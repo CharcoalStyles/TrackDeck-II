@@ -4,6 +4,7 @@ Personal Assistant — FastAPI + LangGraph
 """
 import os
 import asyncio
+import json
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -98,7 +99,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from jobs import checkin as checkin_jobs
 from jobs.bedtime import send_bedtime_reminder
 from jobs.captures_due import nudge_due_captures
-from jobs.calendar_sync import sync_calendar_reminders
+from jobs.calendar_sync import SYNC_JOB_ID, request_sync, sync_event_alarms
 from jobs.day_start import start_of_day_setup
 from jobs.device_sync import build_sync_payload
 from jobs.evening import send_evening_message
@@ -107,6 +108,7 @@ from jobs.reviews import send_monthly_review, send_weekly_review
 from jobs.reminders import fire_reminder
 
 from utils import (
+    alarms_store,
     alert_sounds_store,
     captures_store,
     checkins_store,
@@ -119,9 +121,10 @@ from utils import (
     task_library_store,
     writer_log,
 )
-from utils import transcription
+from utils import caldav_client, transcription
 from utils.caldav_client import ensure_collection_exists
 from utils.datetime import parse_local_datetime
+from utils.event_types import clean_default_alerts
 from utils.lmstudio_client import LmStudioModel, fetch_models as fetch_lmstudio_models
 from utils.notify import notify_device_error
 
@@ -135,6 +138,7 @@ from routes.captures import router as captures_router
 from routes.today import router as today_router
 from routes.history import router as history_router
 from routes.calendar_events import router as calendar_events_router
+from routes.upcoming import router as upcoming_router
 from routes.admin import router as admin_router
 from routes.firmware import router as firmware_router
 
@@ -166,7 +170,7 @@ async def lifespan(app: FastAPI):
     for store in (
         settings_store, reminders_store, checkins_store, task_library_store,
         alert_sounds_store, device_state, device_errors_store, writer_log,
-        captures_store, plans_store, reviews,
+        captures_store, plans_store, reviews, alarms_store,
     ):
         await asyncio.to_thread(store.init_db)
     apply_persisted(await asyncio.to_thread(settings_store.load_all))
@@ -234,12 +238,17 @@ async def lifespan(app: FastAPI):
         # the agent) while the app was down gets picked up right away
         # rather than waiting up to settings.calendar_sync_interval_minutes.
         scheduler.add_job(
-            sync_calendar_reminders,
+            sync_event_alarms,
             trigger=calendar_sync_trigger(),
-            id="calendar_reminder_sync",
+            id=SYNC_JOB_ID,
             replace_existing=True,
+            # Two, so a run asked for while one is going (request_sync) waits
+            # for it instead of being dropped.
+            max_instances=2,
             next_run_time=datetime.now(timezone.utc),
         )
+
+        caldav_client.on_change = request_sync
 
         # Re-hydrate ad-hoc reminders (agent/tools/alerts.py's set_reminder/
         # set_timer) across restarts — the DB is the source of truth, the
@@ -366,6 +375,7 @@ app.include_router(captures_router)  # /captures
 app.include_router(today_router)  # /today
 app.include_router(history_router)  # /history/days, /history/reviews
 app.include_router(calendar_events_router)  # /calendar-events
+app.include_router(upcoming_router)  # /upcoming
 app.include_router(admin_router)  # /admin/jobs, /admin/device, /admin/device-errors, /admin/writer-log
 app.include_router(firmware_router)  # /admin/firmware
 
@@ -546,6 +556,9 @@ class SettingsUpdate(BaseModel):
     # Minutes between calendar reminder-sync polls (jobs/calendar_sync.py).
     # Same rescheduling behavior as evening_time/bedtime, separate job.
     calendar_sync_interval_minutes: int | None = None
+    # Event type -> minutes before the start its alarms ring
+    # (utils/event_types.py). Types left out keep their current alerts.
+    default_event_alerts: dict[str, list[int]] | None = None
     # "HH:MM" 24-hour local time the morning message goes out. Same
     # rescheduling behavior as evening_time, separate job.
     morning_time: str | None = None
@@ -609,6 +622,8 @@ class SettingsUpdate(BaseModel):
             self.calendar_sync_interval_minutes
         ):
             raise ValueError("calendar_sync_interval_minutes must be between 1 and 1440")
+        if self.default_event_alerts is not None:
+            self.default_event_alerts = clean_default_alerts(self.default_event_alerts)
         for name in ("morning_time", "checkin_start_time", "wake_time"):
             value = getattr(self, name)
             if value is not None and not is_valid_clock_time(value):
@@ -641,6 +656,7 @@ class SettingsResponse(BaseModel):
     weather_enabled: bool
     bedtime: str
     calendar_sync_interval_minutes: int
+    default_event_alerts: dict[str, list[int]]
     morning_time: str
     checkin_start_time: str
     wake_time: str
@@ -670,6 +686,7 @@ def _current_settings() -> dict:
         "weather_enabled": settings.weather_enabled,
         "bedtime": settings.bedtime,
         "calendar_sync_interval_minutes": settings.calendar_sync_interval_minutes,
+        "default_event_alerts": settings.default_event_alerts,
         "morning_time": settings.morning_time,
         "checkin_start_time": settings.checkin_start_time,
         "wake_time": settings.wake_time,
@@ -744,6 +761,9 @@ async def _apply_settings_update(update: SettingsUpdate) -> None:
     if update.calendar_sync_interval_minutes is not None:
         settings.calendar_sync_interval_minutes = update.calendar_sync_interval_minutes
         changed["calendar_sync_interval_minutes"] = str(update.calendar_sync_interval_minutes)
+    if update.default_event_alerts is not None:
+        settings.default_event_alerts = {**settings.default_event_alerts, **update.default_event_alerts}
+        changed["default_event_alerts"] = json.dumps(settings.default_event_alerts)
     if update.morning_time is not None:
         settings.morning_time = update.morning_time
         changed["morning_time"] = update.morning_time
@@ -786,9 +806,12 @@ async def _apply_settings_update(update: SettingsUpdate) -> None:
     if reschedule_ids:
         reschedule_time_jobs(*sorted(reschedule_ids))
     if reschedule_calendar_sync:
-        scheduler.reschedule_job("calendar_reminder_sync", trigger=calendar_sync_trigger())
+        scheduler.reschedule_job(SYNC_JOB_ID, trigger=calendar_sync_trigger())
     if changed:
         await asyncio.to_thread(settings_store.set_many, changed)
+    # These decide when event alarms ring (an all-day event's at the morning message).
+    if changed.keys() & {"default_event_alerts", "morning_time", "timezone"}:
+        request_sync()
 
 
 @app.post("/settings", response_model=SettingsResponse)
@@ -909,6 +932,9 @@ class DeviceTelemetry(BaseModel):
     # the only visibility into a crash/brownout during the beta without
     # a debugger attached.
     reset_reason: str | None = None
+    # Sent by firmware that rings from `alarms` and reports the button press.
+    # Without it, event alarms are sent in `reminders` instead.
+    supports_alarms: bool = False
 
 
 @app.post("/device/sync")
@@ -938,8 +964,21 @@ async def device_sync(
         telemetry.time_awake_ms,
         telemetry.reset_reason,
         int(time.time()),
+        telemetry.supports_alarms,
     )
-    return await build_sync_payload()
+    return await build_sync_payload(telemetry.supports_alarms)
+
+
+@app.post("/device/alarm/{alarm_id}/ack")
+async def acknowledge_alarm(
+    alarm_id: str, _: Annotated[None, Depends(auth.require_device_token)]
+):
+    """BOOT was pressed while this event alarm rang, so the second, louder push
+    (jobs/alarms.py) isn't needed. 404 means there is nothing left to
+    acknowledge, and the device should forget it."""
+    if not await asyncio.to_thread(alarms_store.mark_acked, alarm_id):
+        raise HTTPException(status_code=404, detail="Unknown alarm")
+    return {"status": "acknowledged"}
 
 
 class DeviceErrorReport(BaseModel):

@@ -1,32 +1,22 @@
 import utils.reminders_store as reminders_store
+from utils import db
 
 
-def _use_temp_db(tmp_path, monkeypatch):
+def test_old_calendar_reminders_are_cancelled_so_events_do_not_ring_twice():
     reminders_store.init_db()
+    reminders_store.create_reminder("dentist", "Upcoming: Dentist", 1000, "evt-alarm")
+    reminders_store.create_reminder("block", "Break time", 1000, "evt-block")
+    with db.connect() as conn:
+        conn.execute("UPDATE reminders SET alarm_derived = 1 WHERE id = 'dentist'")
+
+    reminders_store.init_db()  # the next start, on the new version
+
+    assert [r["id"] for r in reminders_store.list_pending()] == ["block"]
 
 
-def test_list_pending_calendar_linked_excludes_non_alarm_event_links(tmp_path, monkeypatch):
-    _use_temp_db(tmp_path, monkeypatch)
-
-    # Simulates agent/tools/planning.py's generate_schedule_blocks: links a
-    # reminder to a calendar event for association only, not because it
-    # mirrors that event's native alarm.
-    reminders_store.create_reminder("block-reminder", "Break's over", 1000, "evt-block")
-
-    # Simulates jobs/calendar_sync.py mirroring a real VALARM.
-    reminders_store.upsert_calendar_reminder("evt-alarm", "Upcoming: Dentist", 2000)
-
-    linked = reminders_store.list_pending_calendar_linked()
-
-    assert [r["event_uid"] for r in linked] == ["evt-alarm"]
-
-
-def test_upsert_calendar_reminder_marks_alarm_derived_on_update(tmp_path, monkeypatch):
-    _use_temp_db(tmp_path, monkeypatch)
-
-    reminders_store.upsert_calendar_reminder("evt-alarm", "Upcoming: Dentist", 2000)
-    reminders_store.upsert_calendar_reminder("evt-alarm", "Upcoming: Dentist", 3000)
-
-    linked = reminders_store.list_pending_calendar_linked()
-    assert len(linked) == 1
-    assert linked[0]["due_at"] == 3000
+def test_a_reminder_that_just_fired_still_reaches_the_device():
+    reminders_store.init_db()
+    for id_, due in (("old", 100), ("just-now", 950), ("later", 2000), ("too-far", 9000)):
+        reminders_store.create_reminder(id_, id_, due)
+    reminders_store.mark_status("just-now", "fired")
+    assert [r["id"] for r in reminders_store.list_for_device(1000, 5000, 600)] == ["just-now", "later"]

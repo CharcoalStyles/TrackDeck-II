@@ -171,70 +171,6 @@ TEST_CASE("empty object parses successfully with everything degraded", "[sync_sn
     REQUIRE_FALSE(snap.has_weather);
 }
 
-TEST_CASE("sync_find_soonest_reminder: no reminders section -> have_reminder=false", "[sync_soonest_reminder]") {
-    sync_snapshot_t snap;
-    REQUIRE(sync_snapshot_parse("{}", &snap));
-    sync_soonest_reminder_t soonest = sync_find_soonest_reminder(&snap);
-    REQUIRE_FALSE(soonest.have_reminder);
-}
-
-TEST_CASE("sync_find_soonest_reminder: reminders present but empty array -> have_reminder=false", "[sync_soonest_reminder]") {
-    const char *json = R"({"reminders": []})";
-    sync_snapshot_t snap;
-    REQUIRE(sync_snapshot_parse(json, &snap));
-    REQUIRE(snap.reminders_valid);
-    sync_soonest_reminder_t soonest = sync_find_soonest_reminder(&snap);
-    REQUIRE_FALSE(soonest.have_reminder);
-}
-
-TEST_CASE("sync_find_soonest_reminder: single reminder", "[sync_soonest_reminder]") {
-    const char *json = R"({
-      "reminders": [
-        {"id": "r1", "message": "Take pills", "due_at": 1000}
-      ]
-    })";
-    sync_snapshot_t snap;
-    REQUIRE(sync_snapshot_parse(json, &snap));
-    sync_soonest_reminder_t soonest = sync_find_soonest_reminder(&snap);
-    REQUIRE(soonest.have_reminder);
-    REQUIRE(std::string(soonest.id) == "r1");
-    REQUIRE(std::string(soonest.message) == "Take pills");
-    REQUIRE(soonest.due_at == 1000);
-}
-
-TEST_CASE("sync_find_soonest_reminder: picks the smallest due_at among several", "[sync_soonest_reminder]") {
-    const char *json = R"({
-      "reminders": [
-        {"id": "r1", "message": "later", "due_at": 5000},
-        {"id": "r2", "message": "soonest", "due_at": 1000},
-        {"id": "r3", "message": "middle", "due_at": 3000}
-      ]
-    })";
-    sync_snapshot_t snap;
-    REQUIRE(sync_snapshot_parse(json, &snap));
-    sync_soonest_reminder_t soonest = sync_find_soonest_reminder(&snap);
-    REQUIRE(soonest.have_reminder);
-    REQUIRE(std::string(soonest.id) == "r2");
-    REQUIRE(soonest.due_at == 1000);
-}
-
-TEST_CASE("sync_find_soonest_reminder: calendar events are ignored, only reminders count", "[sync_soonest_reminder]") {
-    const char *json = R"({
-      "reminders": [
-        {"id": "r1", "message": "the only reminder", "due_at": 5000}
-      ],
-      "calendar_events": [
-        {"uid": "e1", "summary": "earlier but not a reminder", "start": 100}
-      ]
-    })";
-    sync_snapshot_t snap;
-    REQUIRE(sync_snapshot_parse(json, &snap));
-    sync_soonest_reminder_t soonest = sync_find_soonest_reminder(&snap);
-    REQUIRE(soonest.have_reminder);
-    REQUIRE(std::string(soonest.id) == "r1");
-    REQUIRE(soonest.due_at == 5000);
-}
-
 TEST_CASE("parses a full alert_sounds array, ignoring duration_seconds", "[alert_sounds]") {
     const char *json = R"({
       "alert_sounds": [
@@ -328,57 +264,101 @@ TEST_CASE("reminders alert_sound_id key absent degrades to unpinned", "[alert_so
     REQUIRE_FALSE(snap.reminders[0].has_alert_sound_id);
 }
 
-TEST_CASE("sync_find_soonest_reminder resolves a matching pinned alert_sound_id", "[alert_sounds]") {
+TEST_CASE("parses event and reminder alarms", "[alarms]") {
     const char *json = R"({
       "alert_sounds": [
         {"id": "snd1", "sha256": "x", "size_bytes": 1, "volume": 60, "url": "/u"}
       ],
-      "reminders": [
-        {"id": "r1", "message": "m", "due_at": 1, "alert_sound_id": "snd1"}
+      "alarms": [
+        {"id": "a1", "kind": "event", "due_at": 1000, "title": "Dentist",
+         "location": "12 High St", "event_start": 2800, "alert_sound_id": null},
+        {"id": "a2", "kind": "reminder", "due_at": 1500, "title": "Take pills",
+         "location": null, "event_start": null, "alert_sound_id": "snd1"}
       ]
     })";
     sync_snapshot_t snap;
     REQUIRE(sync_snapshot_parse(json, &snap));
-    sync_soonest_reminder_t soonest = sync_find_soonest_reminder(&snap);
-    REQUIRE(std::string(soonest.alert_sound_id) == "snd1");
-    REQUIRE(soonest.alert_sound_volume == 60);
+    REQUIRE(snap.alarms_valid);
+    REQUIRE(snap.alarms_count == 2);
+
+    const sync_alarm_t &event = snap.alarms[0];
+    REQUIRE(std::string(event.id) == "a1");
+    REQUIRE(event.is_event);
+    REQUIRE(event.due_at == 1000);
+    REQUIRE(std::string(event.title) == "Dentist");
+    REQUIRE(std::string(event.location) == "12 High St");
+    REQUIRE(event.has_event_start);
+    REQUIRE(event.event_start == 2800);
+    REQUIRE(std::string(event.alert_sound_id).empty());
+
+    const sync_alarm_t &reminder = snap.alarms[1];
+    REQUIRE_FALSE(reminder.is_event);
+    REQUIRE(std::string(reminder.location).empty());
+    REQUIRE_FALSE(reminder.has_event_start);
+    REQUIRE(std::string(reminder.alert_sound_id) == "snd1");
+    REQUIRE(reminder.alert_sound_volume == 60);
 }
 
-TEST_CASE("sync_find_soonest_reminder degrades a pinned id that matches nothing", "[alert_sounds]") {
-    const char *json = R"({
-      "alert_sounds": [
-        {"id": "snd1", "sha256": "x", "size_bytes": 1, "volume": 60, "url": "/u"}
-      ],
-      "reminders": [
-        {"id": "r1", "message": "m", "due_at": 1, "alert_sound_id": "does-not-exist"}
-      ]
-    })";
+TEST_CASE("alarms section absent -> alarms_valid=false", "[alarms]") {
     sync_snapshot_t snap;
-    REQUIRE(sync_snapshot_parse(json, &snap));
-    sync_soonest_reminder_t soonest = sync_find_soonest_reminder(&snap);
-    REQUIRE(std::string(soonest.alert_sound_id).empty());
-    REQUIRE(soonest.alert_sound_volume == 100);
+    REQUIRE(sync_snapshot_parse(R"({"now": 1})", &snap));
+    REQUIRE_FALSE(snap.alarms_valid);
+    REQUIRE(snap.alarms_count == 0);
 }
 
-TEST_CASE("sync_resolve_alert_sound: unpinned reminder", "[alert_sounds]") {
-    const char *json = R"({"reminders": [{"id": "r1", "message": "m", "due_at": 1}]})";
+TEST_CASE("an alarm's sound that isn't in alert_sounds degrades to none", "[alarms]") {
+    const char *json = R"({"alarms": [{"id": "a1", "kind": "reminder", "due_at": 1, "alert_sound_id": "gone"}]})";
     sync_snapshot_t snap;
     REQUIRE(sync_snapshot_parse(json, &snap));
-    char id[SYNC_STR_ID_LEN];
-    int volume;
-    sync_resolve_alert_sound(&snap, &snap.reminders[0], id, sizeof(id), &volume);
-    REQUIRE(std::string(id).empty());
-    REQUIRE(volume == 100);
+    REQUIRE(snap.alarms_count == 1);
+    REQUIRE(std::string(snap.alarms[0].alert_sound_id).empty());
 }
 
-TEST_CASE("sync_resolve_alert_sound: pinned but alert_sounds section invalid", "[alert_sounds]") {
-    const char *json = R"({"reminders": [{"id": "r1", "message": "m", "due_at": 1, "alert_sound_id": "snd1"}]})";
+TEST_CASE("alarms without an id or a time are dropped", "[alarms]") {
+    const char *json = R"({"alarms": [{"kind": "event", "due_at": 1}, {"id": "a2", "kind": "event"},
+                                      7, {"id": "a4", "kind": "event", "due_at": 4}]})";
     sync_snapshot_t snap;
     REQUIRE(sync_snapshot_parse(json, &snap));
-    REQUIRE_FALSE(snap.alert_sounds_valid);
-    char id[SYNC_STR_ID_LEN];
-    int volume;
-    sync_resolve_alert_sound(&snap, &snap.reminders[0], id, sizeof(id), &volume);
-    REQUIRE(std::string(id).empty());
-    REQUIRE(volume == 100);
+    REQUIRE(snap.alarms_count == 1);
+    REQUIRE(std::string(snap.alarms[0].id) == "a4");
+}
+
+TEST_CASE("alarms beyond the cap are dropped, and long text is cut", "[alarms]") {
+    std::string json = R"({"alarms": [)";
+    for (int i = 0; i < SYNC_MAX_ALARMS + 3; i++) {
+        json += (i ? "," : "") + std::string(R"({"id": "a)") + std::to_string(i) +
+                R"(", "kind": "event", "due_at": 1, "title": ")" + std::string(300, 'x') + "\"}";
+    }
+    json += "]}";
+    sync_snapshot_t snap;
+    REQUIRE(sync_snapshot_parse(json.c_str(), &snap));
+    REQUIRE(snap.alarms_count == SYNC_MAX_ALARMS);
+    REQUIRE(std::string(snap.alarms[0].title).size() == SYNC_STR_ALARM_TITLE_LEN - 1);
+}
+
+static sync_alarm_t make_alarm(const char *id, int64_t due_at) {
+    sync_alarm_t a = {};
+    strcpy(a.id, id);
+    a.due_at = due_at;
+    return a;
+}
+
+TEST_CASE("sync_next_alarm: picks the soonest, due or not", "[sync_next_alarm]") {
+    const sync_alarm_t alarms[] = {make_alarm("later", 9000), make_alarm("next", 5000)};
+    REQUIRE(sync_next_alarm(alarms, 2, nullptr, 0, 1000) == 1);
+    REQUIRE(sync_next_alarm(alarms, 2, nullptr, 0, 5010) == 1);
+    REQUIRE(sync_next_alarm(alarms, 0, nullptr, 0, 1000) == -1);
+}
+
+TEST_CASE("sync_next_alarm: a handled alarm doesn't hide the next one", "[sync_next_alarm]") {
+    const sync_alarm_t alarms[] = {make_alarm("a", 5000), make_alarm("b", 5000), make_alarm("c", 9000)};
+    const char handled[][SYNC_STR_ID_LEN] = {"a", "", "b"};
+    REQUIRE(sync_next_alarm(alarms, 3, handled, 1, 5000) == 1);
+    REQUIRE(sync_next_alarm(alarms, 3, handled, 3, 5000) == 2);
+}
+
+TEST_CASE("sync_next_alarm: too late to ring is skipped", "[sync_next_alarm]") {
+    const sync_alarm_t alarms[] = {make_alarm("a", 5000)};
+    REQUIRE(sync_next_alarm(alarms, 1, nullptr, 0, 5000 + SYNC_ALARM_RING_WINDOW_SECONDS) == 0);
+    REQUIRE(sync_next_alarm(alarms, 1, nullptr, 0, 5001 + SYNC_ALARM_RING_WINDOW_SECONDS) == -1);
 }
