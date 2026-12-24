@@ -1,7 +1,7 @@
 """
 routes/mail.py
 --------------
-Events from email: the mailboxes and how their last check went, signing in to
+Events from email: the log of every email looked at, the mailboxes and how their last check went, signing in to
 Outlook.com, and the queue of found events waiting for a yes or no.
 
 The /mail/link/{id} routes are the same yes or no for static/mail-event.html,
@@ -11,11 +11,10 @@ by the id, which is random, and stop working once the event is decided.
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import datetime, timezone
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 import auth
@@ -27,7 +26,16 @@ from utils.datetime import parse_local_datetime
 router = APIRouter()
 private = APIRouter(dependencies=[Depends(auth.require_session_or_token)])
 
-FAILED_SHOWN_SECONDS = 14 * 24 * 60 * 60
+# How the Email page sorts the outcomes in mail_seen.
+MailGroup = Literal["event", "asked", "known", "nothing", "waiting", "failed"]
+GROUPS: dict[MailGroup, tuple[str, ...]] = {
+    "event": ("added", "updated"),
+    "asked": ("review",),
+    "known": ("known", "past"),
+    "nothing": ("nothing", "sent"),
+    "waiting": ("waiting",),
+    "failed": ("failed",),
+}
 
 
 class MailAccount(BaseModel):
@@ -39,18 +47,64 @@ class MailAccount(BaseModel):
     error: Optional[str]
 
 
-class UnreadMail(BaseModel):
+class Problem(BaseModel):
+    id: int
+    source: str  # a mailbox, "Writer model" or "Calendar"
+    message: str
+    first_at: int
+    last_at: int
+    times: int
+    solved_at: Optional[int]
+
+
+class DecidedEvent(BaseModel):
+    what: str  # title and time
+    outcome: str
+    why: str
+    quote: str = ""
+
+
+class RejectedEvent(BaseModel):
+    title: str
+    date: str
+    quote: str
+    why: str
+
+
+class LoggedMail(BaseModel):
+    """One email and how it was dealt with."""
+
     account: str
+    message_id: str
+    received_at: int
+    handled_at: int
     sender: str
     subject: str
     link: str
+    outcome: str  # added, updated, review, known, past, nothing, sent, waiting or failed
+    why: str = ""
+    found: list[DecidedEvent] = []
+    # The rest only if the writer model read it.
+    rejected: list[RejectedEvent] = []
+    note: str = ""  # its own reason
+    answer: str = ""
+    model: str = ""
+    seconds: Optional[float] = None
+    error: Optional[str] = None
+    attempts: int
+    body: Optional[str]  # what it was given to read
+
+
+class MailLog(BaseModel):
+    counts: dict[MailGroup, int]
+    mails: list[LoggedMail]
 
 
 class MailStatus(BaseModel):
     accounts: list[MailAccount]
     checking: bool
     waiting: int  # emails the model has still to read
-    failed: list[UnreadMail]  # recent ones it could not make sense of
+    problems: list[Problem]  # ongoing ones first
 
 
 class FoundEvent(BaseModel):
@@ -101,7 +155,7 @@ def _status() -> dict:
         })
     return {
         "accounts": accounts, "checking": mail_ingest.is_running(), "waiting": mail_store.count_waiting(),
-        "failed": mail_store.list_failed(int(time.time()) - FAILED_SHOWN_SECONDS),
+        "problems": mail_store.list_problems(),
     }
 
 
@@ -126,6 +180,25 @@ async def _decide(call, *args) -> dict:
 @private.get("/mail", response_model=MailStatus)
 async def mail_status():
     return await asyncio.to_thread(_status)
+
+
+def _log(group: Optional[MailGroup], limit: int, offset: int) -> dict:
+    seen = mail_store.count_seen()
+    mails = mail_store.list_seen(GROUPS[group] if group else (), limit, offset)
+    return {
+        "counts": {name: sum(seen.get(o, 0) for o in outcomes) for name, outcomes in GROUPS.items()},
+        "mails": [{**m, **m["detail"], "account": mail_sources.LABELS.get(m["account"], m["account"])} for m in mails],
+    }
+
+
+@private.get("/mail/log", response_model=MailLog)
+async def mail_log(
+    group: Optional[MailGroup] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    """Every email looked at, newest first, with what was decided and why."""
+    return await asyncio.to_thread(_log, group, limit, offset)
 
 
 @private.post("/mail/check", response_model=Done, status_code=202)

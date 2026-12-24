@@ -84,7 +84,7 @@ def world(monkeypatch, tmp_path):
             answer = w.answers.pop(0)
             if isinstance(answer, Exception):
                 raise answer
-            return type("R", (), {"content": json.dumps({"events": answer})})()
+            return type("R", (), {"content": json.dumps({"note": "Because.", "events": answer})})()
 
     monkeypatch.setattr(caldav_client, "save_ics", save)
     monkeypatch.setattr(caldav_client, "get_ics", get)
@@ -246,7 +246,9 @@ def test_an_email_the_model_cannot_read_is_given_up_on_and_shown(world):
     for _ in range(mail_ingest.MODEL_ATTEMPTS):
         world.run()
     assert mail_store.count_waiting() == 0
-    assert [m["subject"] for m in mail_store.list_failed(0)] == ["Lunch?"]
+    [mail_] = mail_store.list_seen(("failed",))
+    assert mail_["subject"] == "Lunch?" and "UnreadableAnswer" in mail_["detail"]["error"]
+    assert "not a list" in mail_["detail"]["answer"]
 
 
 def test_nothing_is_lost_while_the_calendar_is_off(world):
@@ -286,6 +288,62 @@ def test_a_crowd_of_questions_is_one_push(world):
     world.receive(html=ld([{**FILM["reservationFor"], "name": name} for name in ("Alien", "Brazil", "Casablanca", "Dune")]))
     [push] = world.pushes
     assert push[0] == "4 events from email to check" and push[3] == "https://td.example/upcoming"
+
+
+def test_the_log_says_what_happened_and_why(world, client):
+    world.answers += [[ANSWER, {**ANSWER, "date": "2027-01-10"}], []]
+    world.receive(html=ld(FILM), Subject="Ticket")
+    world.receive(text=PROSE, Subject="Lunch")
+    world.receive(text="Our next event might be Friday", Subject="Chat")
+    world.receive(text="Hello", Subject="Hi")
+    world.source.mails.append(None)
+    world.run()
+    assert client.get("/mail/log").status_code == 401
+    log = client.get("/mail/log", headers=AUTH).json()
+    assert log["counts"] == {"event": 1, "asked": 1, "known": 0, "nothing": 2, "waiting": 0, "failed": 1}
+    by = {m["subject"]: m for m in log["mails"]}
+    assert by["Ticket"]["found"][0]["why"] == "From the booking data in the email."
+    lunch = by["Lunch"]
+    assert lunch["outcome"] == "review" and lunch["found"][0]["quote"] == ANSWER["quote"]
+    assert lunch["rejected"][0]["why"] == "The words it quoted don't mean that date."
+    assert lunch["note"] == "Because." and "Lunch at ours" in lunch["body"] and '"events"' in lunch["answer"]
+    assert by["Chat"]["outcome"] == "nothing" and by["Chat"]["note"] == "Because."
+    assert by["Hi"]["why"] == "No words about a booking or an invitation."
+    assert "25 MB" in by[""]["error"]
+    only = client.get("/mail/log?group=asked", headers=AUTH).json()["mails"]
+    assert [m["subject"] for m in only] == ["Lunch"]
+    assert len(client.get("/mail/log?limit=2&offset=4", headers=AUTH).json()["mails"]) == 1
+
+
+def test_problems_are_kept_and_marked_solved(world, client):
+    problems = lambda: [(p["source"], p["times"], p["solved_at"] is not None)
+                        for p in client.get("/mail", headers=AUTH).json()["problems"]]
+    world.source.down = True
+    world.run()
+    world.run()
+    assert problems() == [("Personal", 2, False)]
+    world.source.down = False
+    world.answers += [_offline(), [ANSWER]]
+    world.receive(text=PROSE)
+    assert problems() == [("Writer model", 1, False), ("Personal", 2, True)]
+    world.run()
+    assert all(solved for _, _, solved in problems())
+    world.calendar_down = True
+    world.receive(html=ld(FILM))
+    assert problems()[0] == ("Calendar", 1, False)
+    world.calendar_down = False
+    world.run()
+    assert all(solved for _, _, solved in problems())
+
+
+def test_what_the_model_read_is_dropped_after_a_month(world):
+    from freezegun import freeze_time
+    world.answers.append([ANSWER])
+    world.receive(text=PROSE)
+    assert mail_store.list_seen()[0]["body"]
+    with freeze_time("2027-02-01"):
+        mail_store.prune()  # directly: freezegun lets worker threads see the real time
+    assert mail_store.list_seen()[0]["body"] is None
 
 
 # --- over http ---------------------------------------------------------------------

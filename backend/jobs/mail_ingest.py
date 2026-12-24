@@ -18,6 +18,9 @@ Once on the calendar an event rings like any other (jobs/calendar_sync.py).
 Reading mail and asking the model are separate steps, so with LM Studio off
 nothing is lost: the emails wait in mail_seen until it is back. The same goes
 for the calendar: a mailbox is not read past an email that could not be dealt with.
+
+Every email's outcome and the reason for it are kept in mail_seen, and every
+failure in mail_problems, for the dashboard's Email page.
 """
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import openai
 import requests
@@ -48,6 +51,7 @@ logger = logging.getLogger(__name__)
 JOB_ID = "mail_ingest"
 MODEL_READS_PER_RUN = 20  # the rest wait for the next run, so a backlog doesn't hog the Mac Mini
 MODEL_ATTEMPTS = 5
+MAX_ANSWER = 4000  # characters of the model's reply kept
 FAILURES_BEFORE_PUSH = 4  # about an hour
 REVIEW_PRIORITY = 5
 ADDED_PRIORITY = 3
@@ -66,6 +70,14 @@ class CalendarDown(Exception):
     """The calendar can't be reached, so nothing can be decided right now."""
 
 
+class Decision(NamedTuple):
+    outcome: str
+    why: str
+
+
+MODEL, CALENDAR = "Writer model", "Calendar"  # sources in mail_problems, beside the mailboxes
+
+
 @dataclass
 class Report:
     """What a run found, for the push at its end."""
@@ -76,9 +88,11 @@ class Report:
 
 def _calendar(call, *args):
     try:
-        return call(*args)
+        answer = call(*args)
     except (requests.RequestException, RuntimeError) as e:
         raise CalendarDown(str(e)) from e
+    mail_store.solve_problems(CALENDAR)
+    return answer
 
 
 # --- telling events apart -------------------------------------------------------
@@ -176,56 +190,58 @@ def _is_over(found: FoundEvent) -> bool:
     return event_bounds(_as_dict(found))[1] <= now
 
 
-def _suggest_cancelling(found: FoundEvent, known: Optional[dict], mail: dict, report: Report) -> str:
+def _suggest_cancelling(found: FoundEvent, known: Optional[dict], mail: dict, report: Report) -> Decision:
     if known is None:
-        return "known"
+        return Decision("known", "Cancelled, but it was never on your calendar.")
     if known["status"] == "pending":
         if not found.occurrence:
             mail_store.decide(known["id"], "superseded")
-        return "known"
+        return Decision("known", "Cancelled before you had answered, so the question was dropped.")
     earlier = mail_store.find_by_key(found.key, "cancel")
     if earlier and earlier["created_at"] >= known["created_at"] and earlier["start"] == found.start:
-        return "known"  # already suggested, whatever the answer was
+        return Decision("known", "You were already asked about this cancellation.")
     if known["status"] != "added" or _calendar(caldav_client.get_ics, found.uid) is None:
-        return "known"
+        return Decision("known", "Cancelled, and no longer on your calendar.")
     report.review.append(_record(found, mail, "pending", "cancel"))
-    return "review"
+    return Decision("review", "Cancelled, so you were asked whether to take it off.")
 
 
-def _change_occurrence(found: FoundEvent, report: Report) -> str:
+def _change_occurrence(found: FoundEvent, report: Report) -> Decision:
     """One occurrence of a series we have is moved."""
     series = _calendar(caldav_client.get_ics, found.uid)
     if series is None:
-        return "known"  # the user took the series off the calendar
+        return Decision("known", "Changes a repeating event you took off the calendar.")
     merged = caldav_client.merge_occurrence(series, found.ics)
     _calendar(caldav_client.save_ics, found.uid, merged)
     _log_change("update", found.uid, found)
     report.added.append(f"Changed: {describe(_as_dict(found))}")
-    return "updated"
+    return Decision("updated", "One date of a repeating event changed.")
 
 
-def _update_known(found: FoundEvent, known: dict, mail: dict, report: Report) -> str:
+def _update_known(found: FoundEvent, known: dict, mail: dict, report: Report) -> Decision:
     """Another exact email about a booking we already have."""
     changed = any(known[name] != getattr(found, name) for name in ("title", "start", "end", "all_day", "location")) \
         or ("RRULE" in found.ics) != ("RRULE" in known["ics"])
-    if found.sequence < known["sequence"] or not changed:
-        return "known"
+    if not changed:
+        return Decision("known", "Same details as an earlier email about it.")
+    if found.sequence < known["sequence"]:
+        return Decision("known", "Older than the version already used.")
     if known["status"] == "added":
         # Taken off the calendar by the user: an update doesn't bring it back.
         if _calendar(caldav_client.get_ics, found.uid) is None:
-            return "known"
+            return Decision("known", "You took it off the calendar, so this change was ignored.")
         _put_on_calendar({**known, **_row(found)})
         _log_change("update", found.uid, found)
         report.added.append(f"Changed: {describe(_as_dict(found))}")
     elif known["status"] != "pending":
-        return "known"
+        return Decision("known", f"Already {known['status']}.")
     mail_store.update_event(known["id"], **mail, **_row(found))
-    return "updated"
+    return Decision("updated", "The details changed since an earlier email about it.")
 
 
-def handle_event(found: FoundEvent, mail: dict, report: Report) -> str:
+def handle_event(found: FoundEvent, mail: dict, report: Report) -> Decision:
     """Deals with one event found; `mail` is the email's account, message_id,
-    sender, subject and link. Returns the outcome. Raises CalendarDown before
+    sender, subject and link. Raises CalendarDown before
     anything is recorded, so the email can be tried again."""
     with _event_lock:
         known = mail_store.find_by_key(found.key)
@@ -234,11 +250,13 @@ def handle_event(found: FoundEvent, mail: dict, report: Report) -> str:
             found = mail_parse.standalone(found)
             known = mail_store.find_by_key(found.key)
         if _is_over(found) and not (known and known["status"] == "added"):
-            return "past"
+            return Decision("past", "Already over.")
         if found.cancelled:
-            return "past" if _is_over(found) else _suggest_cancelling(found, known, mail, report)
+            return Decision("past", "Already over.") if _is_over(found) else _suggest_cancelling(found, known, mail, report)
         if found.occurrence:
-            return _change_occurrence(found, report) if known["status"] == "added" else "known"
+            if known["status"] != "added":
+                return Decision("known", "Changes a repeating event that is not on your calendar.")
+            return _change_occurrence(found, report)
         if known:
             return _update_known(found, known, mail, report)
 
@@ -246,12 +264,14 @@ def handle_event(found: FoundEvent, mail: dict, report: Report) -> str:
         earlier = [e for e in mail_store.list_events("pending", "dismissed", action="add")
                    if same_event(_as_dict(e), _as_dict(found))]
         if not exact and earlier:
-            return "known"  # asked already
+            return Decision("known", "You were already asked about this one."
+                            if any(e["status"] == "pending" for e in earlier) else "You already dismissed this one.")
         if _on_calendar(found):
-            return "known"
+            return Decision("known", "Something like it is already on your calendar at that time.")
         if not exact:
             report.review.append(_record(found, mail, "pending"))
-            return "review"
+            return Decision("review", "The email describes it without a booking, so you were asked."
+                            if found.origin == "listing" else "Read from ordinary text, so you were asked.")
         _put_on_calendar({"calendar_uid": found.uid, **_row(found)})
         _record(found, mail, "added")
         for guess in earlier:
@@ -261,7 +281,8 @@ def handle_event(found: FoundEvent, mail: dict, report: Report) -> str:
                     report.review.remove(guess["id"])
         _log_change("create", found.uid, found)
         report.added.append(describe(_as_dict(found)))
-        return "added"
+        return Decision("added", "From a calendar attachment." if found.origin == "attachment"
+                        else "From the booking data in the email.")
 
 
 # --- the user's answer --------------------------------------------------------------
@@ -423,9 +444,14 @@ def _mail_fields(account: str, message_id: str, sender: str, subject: str, link:
     return {"account": account, "message_id": message_id, "sender": sender, "subject": subject, "link": link}
 
 
-def _handle_all(events: list[FoundEvent], mail: dict, report: Report) -> str:
-    outcomes = [handle_event(e, mail, report) for e in events]
-    return min(outcomes, key=_OUTCOMES.index) if outcomes else "nothing"
+def _handle_all(events: list[FoundEvent], mail: dict, report: Report) -> tuple[str, list[dict]]:
+    """The email's outcome, and what was decided about each event in it."""
+    found = []
+    for event in events:
+        decision = handle_event(event, mail, report)
+        found.append({"what": describe(_as_dict(event)), "quote": event.quote, **decision._asdict()})
+    outcome = min((f["outcome"] for f in found), key=_OUTCOMES.index) if found else "nothing"
+    return outcome, found
 
 
 def _process_message(source, ref, raw: bytes, report: Report) -> None:
@@ -435,19 +461,24 @@ def _process_message(source, ref, raw: bytes, report: Report) -> None:
         return
     seen = {"received_at": int(message.sent.timestamp()), "sender": message.sender, "subject": message.subject,
             "link": ref.link or mail_parse.message_link(message, account)}
+
+    def record(outcome: str, why: str = "", body: Optional[str] = None, **detail) -> None:
+        mail_store.record_seen(account, message.message_id, outcome, body=body, detail={"why": why, **detail}, **seen)
+
     # All Mail holds what the user sent as well. Mail to oneself still counts.
     if source.address and message.sender_address == source.address.lower() \
             and message.sender_address not in message.recipients:
-        mail_store.record_seen(account, message.message_id, "sent", **seen)
-        return
+        return record("sent", "You sent it.")
     events = [mail_parse.with_note(e, message, seen["link"]) for e in mail_parse.exact_events(message)]
     if events:
         mail = _mail_fields(account, message.message_id, message.sender, message.subject, seen["link"])
-        mail_store.record_seen(account, message.message_id, _handle_all(events, mail, report), **seen)
-    elif mail_extract.looks_like_booking(message.subject, message.text, message.bulk):
-        mail_store.record_seen(account, message.message_id, "waiting", body=mail_extract.excerpt(message.text), **seen)
+        outcome, found = _handle_all(events, mail, report)
+        return record(outcome, found=found)
+    triage = mail_extract.looks_like_booking(message.subject, message.text, message.bulk)
+    if triage.worth_reading:
+        record("waiting", triage.why, mail_extract.excerpt(message.text))
     else:
-        mail_store.record_seen(account, message.message_id, "nothing", **seen)
+        record("nothing", triage.why)
 
 
 def _read_account(source, report: Report) -> None:
@@ -455,16 +486,20 @@ def _read_account(source, report: Report) -> None:
         for ref in source.list_new(mail_store.get_account(source.account)["cursor"]):
             if not (ref.message_id and mail_store.is_seen(source.account, ref.message_id)):
                 raw = source.get(ref)
+                problem = "It is over 25 MB, or was deleted before it could be read." if raw is None else None
                 if raw is not None:
                     try:
                         _process_message(source, ref, raw, report)
                     except (CalendarDown, mail_sources.MailError):
                         raise
-                    except Exception:
+                    except Exception as e:
                         # One strange email must not stop all the mail after it.
                         logger.exception("Skipping an email in %s that could not be read", source.account)
-                        mail_store.record_seen(source.account, ref.message_id or f"{ref.cursor}/{ref.id}", "failed",
-                                               received_at=int(time.time()), link=ref.link)
+                        problem = f"{type(e).__name__}: {e}"
+                if problem:
+                    mail_store.record_seen(source.account, ref.message_id or f"{ref.cursor}/{ref.id}", "failed",
+                                           received_at=int(time.time()), link=ref.link,
+                                           detail={"why": "The email itself could not be read.", "error": problem})
             mail_store.set_cursor(source.account, ref.cursor)
 
 
@@ -477,12 +512,15 @@ def _read_accounts(report: Report) -> None:
             reason = f"The calendar did not answer: {e}" if isinstance(e, CalendarDown) else str(e)
             if not isinstance(e, (CalendarDown, mail_sources.MailError)):
                 logger.exception("Checking %s mail failed", label)
+                reason = f"{type(e).__name__}: {e}"
             logger.warning("Checking %s mail failed: %s", label, reason)
+            mail_store.note_problem(CALENDAR if isinstance(e, CalendarDown) else label, reason)
             if mail_store.note_failure(source.account, reason) == FAILURES_BEFORE_PUSH:
                 notify_error(f"{label} email has not been readable for an hour, so events in it are being missed",
                              RuntimeError(reason))
         else:
             mail_store.note_success(source.account)
+            mail_store.solve_problems(label)
 
 
 def _read_waiting(report: Report) -> None:
@@ -490,31 +528,43 @@ def _read_waiting(report: Report) -> None:
     that LM Studio is off; they are still there next time."""
     for row in mail_store.list_waiting(MODEL_READS_PER_RUN):
         where = (row["account"], row["message_id"])
+        started = time.monotonic()
         try:
             sent = datetime.fromtimestamp(row["received_at"], tz=timezone.utc)
-            events = mail_extract.read_events(
+            reading = mail_extract.read_events(
                 f"{row['account']}:{row['message_id']}", row["sender"], row["subject"], row["body"] or "", sent
             )
         except openai.APIConnectionError as e:
             if not isinstance(e, openai.APITimeoutError):
                 logger.warning("LM Studio is not reachable; %d email(s) wait for it.", mail_store.count_waiting())
+                mail_store.note_problem(MODEL, "LM Studio is not reachable. The emails wait until it is.")
                 return
+            mail_store.note_problem(MODEL, "LM Studio took too long to answer.")
             _failed_read(where, e)
             return
         except openai.OpenAIError as e:  # e.g. the model would not load
+            mail_store.note_problem(MODEL, f"LM Studio gave an error: {e}")
             _failed_read(where, e)
             return
         except Exception as e:
             _failed_read(where, e)
             continue
+        mail_store.solve_problems(MODEL)
         mail = _mail_fields(*where, row["sender"], row["subject"], row["link"])
         noted = [replace(e, ics=mail_parse.add_source_note(e.ics, row["subject"], row["sender"], row["link"]))
-                 for e in events]
-        mail_store.finish_waiting(*where, _handle_all(noted, mail, report))
+                 for e in reading.events]
+        outcome, found = _handle_all(noted, mail, report)
+        mail_store.finish_waiting(
+            *where, outcome, found=found, rejected=reading.rejected, note=reading.note, answer=reading.answer[:MAX_ANSWER],
+            model=settings.lmstudio_writer_model or settings.lmstudio_chat_model,
+            seconds=round(time.monotonic() - started, 1), error=None,
+        )
 
 
 def _failed_read(where: tuple[str, str], error: Exception) -> None:
-    attempts = mail_store.note_attempt(*where)
+    attempts = mail_store.note_attempt(*where, f"{type(error).__name__}: {error}")
+    if isinstance(error, mail_extract.UnreadableAnswer):
+        mail_store.update_detail(*where, answer=error.answer[:MAX_ANSWER])
     logger.warning("The model could not read an email (attempt %d): %s", attempts, error)
     if attempts >= MODEL_ATTEMPTS:
         mail_store.finish_waiting(*where, "failed")
@@ -523,10 +573,12 @@ def _failed_read(where: tuple[str, str], error: Exception) -> None:
 def _run() -> None:
     report = Report()
     try:
+        mail_store.prune()
         _read_accounts(report)
         _read_waiting(report)
     except CalendarDown as e:
         logger.warning("The calendar did not answer; the remaining emails wait: %s", e)
+        mail_store.note_problem(CALENDAR, f"The calendar did not answer: {e}")
     finally:
         _push(report)
 

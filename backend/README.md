@@ -205,6 +205,11 @@ Code checks what the model says: the words it quotes must be in the email and mu
 A time that isn't in the email is marked as a guess. Email is only ever sent to your own LM Studio.
 If that is off, the emails wait for it.
 
+The **Email** page lists every email checked, with what was decided and why: the reason it was or
+wasn't sent to the model, the model's own reason and full answer, and any event the checks threw out.
+It also lists problems, such as a refused login or LM Studio not answering, and when each was over.
+The text the model was given is kept for 30 days.
+
 Turn a mailbox on in `.env.docker` (local dev: `.env`), then recreate the container. Settings shows
 whether each one works.
 
@@ -228,6 +233,7 @@ A React and TypeScript single-page app, served by FastAPI from its built `dist/`
   Captures list (due days, voice badges, tick, edit, delete and convert)
 - **Chat** — a deliberately small chat page
 - **Upcoming** — events found in email that wait for a yes or no, then events in the next 90 days, each with its type and alert times, both editable
+- **Email** — every email checked for events, the decision and the reason, and any problems
 - **Reminders**
 - **Day planning** — the task library, building a schedule, and how the day went
 - **History** — read-only: past days (captures, check-in answers, day plan, evening message) and the

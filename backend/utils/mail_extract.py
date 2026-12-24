@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from agent.settings import settings
@@ -49,9 +50,26 @@ _MAYBE = re.compile(
 )
 
 
-def looks_like_booking(subject: str, text: str, bulk: bool) -> bool:
+@dataclass(frozen=True)
+class Triage:
+    worth_reading: bool
+    why: str
+
+
+def _words(match: re.Match) -> str:
+    return " ".join(match[0].split())[:80]
+
+
+def looks_like_booking(subject: str, text: str, bulk: bool) -> Triage:
     whole = f"{subject}\n{text}"
-    return bool(_DATE.search(whole)) and bool((_BOOKED if bulk else _MAYBE).search(whole) or _BOOKED.search(whole))
+    day = _DATE.search(whole)
+    booked = _BOOKED.search(whole) or (None if bulk else _MAYBE.search(whole))
+    if booked is None:
+        return Triage(False, "A newsletter or other list mail, with no words saying something was booked." if bulk
+                      else "No words about a booking or an invitation.")
+    if day is None:
+        return Triage(False, f'It says "{_words(booked)}", but no date.')
+    return Triage(True, f'It says "{_words(booked)}" and has a date ("{_words(day)}").')
 
 
 def excerpt(text: str) -> str:
@@ -82,7 +100,7 @@ Leave out advertised events the reader has not booked, sales, payment and delive
 cancelled events and anything already past. Most emails contain no event; then the list is empty.
 
 Reply with JSON only, in this shape:
-{{"events": [{{"title": "short name of the event", "date": "YYYY-MM-DD", "start": "HH:MM or null", \
+{{"note": "one short sentence: what the email is, and why it does or does not hold an event", "events": [{{"title": "short name of the event", "date": "YYYY-MM-DD", "start": "HH:MM or null", \
 "end": "HH:MM or null", "location": "place or null", "quote": "the words in the email that give the date, copied exactly"}}]}}
 
 Use 24-hour times, as written in the email. Use null for anything the email does not say. Never guess.
@@ -101,8 +119,26 @@ EMAIL>>>
 class UnreadableAnswer(ValueError):
     """The model's reply was not the JSON asked for."""
 
+    def __init__(self, answer: str):
+        super().__init__("the model did not answer with a list of events")
+        self.answer = answer
 
-def _parse_answer(answer: str) -> list[dict]:
+
+class NotBackedUp(ValueError):
+    """The email doesn't support an event the model gave; says how."""
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What the model made of one email, and what the checks made of that."""
+
+    events: list[FoundEvent]
+    rejected: list[dict]  # title, date, quote, why
+    note: str  # the model's own reason
+    answer: str
+
+
+def _parse_answer(answer: str) -> dict:
     # A reasoning model may think aloud first; the answer is the last object with "events".
     decoder = json.JSONDecoder()
     found = None
@@ -112,10 +148,10 @@ def _parse_answer(answer: str) -> list[dict]:
         except ValueError:
             continue
         if isinstance(value, dict) and isinstance(value.get("events"), list):
-            found = value["events"]
+            found = value
     if found is None:
-        raise UnreadableAnswer("the model did not answer with a list of events")
-    return [e for e in found if isinstance(e, dict)]
+        raise UnreadableAnswer(answer)
+    return found
 
 
 def _squash(text: str) -> str:
@@ -182,19 +218,21 @@ def _clock(value, day: date) -> datetime | None:
     return datetime(day.year, day.month, day.day, int(m[1]), int(m[2]), tzinfo=settings.zoneinfo())
 
 
-def check_event(raw: dict, message_key: str, subject: str, text: str, sent: date) -> FoundEvent | None:
-    """One event from the model, or None if the email doesn't back it up."""
+def check_event(raw: dict, message_key: str, subject: str, text: str, sent: date) -> FoundEvent:
+    """One event from the model. Raises NotBackedUp if the email doesn't bear it out."""
     title = " ".join(str(raw.get("title") or "").split())[:200]
     quote = " ".join(str(raw.get("quote") or "").split())
     whole = f"{subject}\n{text}"
     try:
         day = date.fromisoformat(str(raw.get("date") or "").strip())
     except ValueError:
-        return None
-    if not title or not _squash(quote) or f" {_squash(quote)} " not in f" {_squash(whole)} ":
-        return None
+        raise NotBackedUp("It gave no usable date.") from None
+    if not title:
+        raise NotBackedUp("It gave no title.")
+    if not _squash(quote) or f" {_squash(quote)} " not in f" {_squash(whole)} ":
+        raise NotBackedUp("The words it quoted are not in the email.")
     if not quote_backs_date(quote, day, sent):
-        return None
+        raise NotBackedUp("The words it quoted don't mean that date.")
     start = _clock(raw.get("start"), day)
     end = _clock(raw.get("end"), day)
     if start and end and end <= start:
@@ -209,12 +247,23 @@ def check_event(raw: dict, message_key: str, subject: str, text: str, sent: date
     )
 
 
-def read_events(message_key: str, sender: str, subject: str, text: str, sent: datetime) -> list[FoundEvent]:
+def read_events(message_key: str, sender: str, subject: str, text: str, sent: datetime) -> Reading:
     """Blocking model call. Raises whatever the model client raises, or
     UnreadableAnswer."""
     local = sent.astimezone(settings.zoneinfo())
     body = excerpt(text)
     prompt = PROMPT.format(sent=f"{local:%A %Y-%m-%d}", sender=sender, subject=subject, body=body)
     answer = stringify_content(get_writer_llm(temperature=0).invoke(prompt).content) or ""
-    checked = (check_event(raw, message_key, subject, body, local.date()) for raw in _parse_answer(answer))
-    return [event for event in checked if event][:MAX_EVENTS]
+    parsed = _parse_answer(answer)
+    events, rejected = [], []
+    for raw in parsed["events"]:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            if len(events) == MAX_EVENTS:
+                raise NotBackedUp(f"Only the first {MAX_EVENTS} events of an email are used.")
+            events.append(check_event(raw, message_key, subject, body, local.date()))
+        except NotBackedUp as e:
+            rejected.append({**{name: str(raw.get(name) or "")[:500] for name in ("title", "date", "quote")},
+                             "why": str(e)})
+    return Reading(events, rejected, " ".join(str(parsed.get("note") or "").split())[:500], answer)

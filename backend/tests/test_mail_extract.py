@@ -39,7 +39,8 @@ def test_a_backed_up_event_passes():
     {"date": "soon"}, {"date": None}, {"title": ""}, {"quote": ""}, {"quote": "..."},
 ])
 def test_an_event_the_email_does_not_back_up_is_dropped(changes):
-    assert check(**changes) is None
+    with pytest.raises(mail_extract.NotBackedUp):
+        check(**changes)
 
 
 def test_details_the_email_does_not_have():
@@ -77,12 +78,14 @@ def test_times_as_written(text, clock, ok):
 
 
 def test_which_emails_reach_the_model():
-    likely = mail_extract.looks_like_booking
+    likely = lambda *args, bulk: mail_extract.looks_like_booking(*args, bulk).worth_reading
     assert likely("Your booking", TEXT, bulk=True)
     assert likely("BBQ", "Want to come over for lunch on Sunday?", bulk=False)
     assert not likely("Weekly news", "Our sale event ends Sunday 27 December", bulk=True)
     assert not likely("Invoice", "Amount due on 6 March", bulk=False)
     assert not likely("Your booking", "Thanks for choosing us", bulk=False)  # no date
+    why = mail_extract.looks_like_booking("Your booking", "Thanks for choosing us", False).why
+    assert why == 'It says "Your booking", but no date.'
 
 
 def test_a_long_email_is_cut_around_its_dates():
@@ -102,11 +105,12 @@ class FakeModel:
 
 
 def test_read_events_finds_the_json_in_a_chatty_answer(monkeypatch):
-    model = FakeModel("Thinking {hm}...\n```json\n" + json.dumps({"events": [raw(), raw(quote="made up")]}) + "\n```")
+    model = FakeModel("Thinking {hm}...\n```json\n" + json.dumps({"note": "A film.", "events": [raw(), raw(quote="made up")]}) + "\n```")
     monkeypatch.setattr(mail_extract, "get_writer_llm", lambda temperature: model)
     sent = datetime(2026, 12, 23, 22, 0, tzinfo=timezone.utc)
-    events = mail_extract.read_events("m1", "a@b.c", "Your booking", TEXT + " {braces}", sent)
-    assert [e.title for e in events] == ["Metropolis"]
+    reading = mail_extract.read_events("m1", "a@b.c", "Your booking", TEXT + " {braces}", sent)
+    assert [e.title for e in reading.events] == ["Metropolis"] and reading.note == "A film."
+    assert [r["why"] for r in reading.rejected] == ["The words it quoted are not in the email."]
     assert "Thursday 2026-12-24" in model.prompt  # the local day it was sent
     model.answer = "No events here."
     with pytest.raises(mail_extract.UnreadableAnswer):

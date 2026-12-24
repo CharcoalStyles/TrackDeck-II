@@ -514,6 +514,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mail/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Mail Log
+         * @description Every email looked at, newest first, with what was decided and why.
+         */
+        get: operations["mail_log_mail_log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mail/check": {
         parameters: {
             query?: never;
@@ -1497,6 +1517,20 @@ export interface components {
             /** Reply */
             reply: string;
         };
+        /** DecidedEvent */
+        DecidedEvent: {
+            /** What */
+            what: string;
+            /** Outcome */
+            outcome: string;
+            /** Why */
+            why: string;
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+        };
         /** DeviceError */
         DeviceError: {
             /** Id */
@@ -1778,6 +1812,66 @@ export interface components {
             /** Management Configured */
             management_configured: boolean;
         };
+        /**
+         * LoggedMail
+         * @description One email and how it was dealt with.
+         */
+        LoggedMail: {
+            /** Account */
+            account: string;
+            /** Message Id */
+            message_id: string;
+            /** Received At */
+            received_at: number;
+            /** Handled At */
+            handled_at: number;
+            /** Sender */
+            sender: string;
+            /** Subject */
+            subject: string;
+            /** Link */
+            link: string;
+            /** Outcome */
+            outcome: string;
+            /**
+             * Why
+             * @default
+             */
+            why: string;
+            /**
+             * Found
+             * @default []
+             */
+            found: components["schemas"]["DecidedEvent"][];
+            /**
+             * Rejected
+             * @default []
+             */
+            rejected: components["schemas"]["RejectedEvent"][];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Answer
+             * @default
+             */
+            answer: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /** Seconds */
+            seconds?: number | null;
+            /** Error */
+            error?: string | null;
+            /** Attempts */
+            attempts: number;
+            /** Body */
+            body: string | null;
+        };
         /** LoginRequest */
         LoginRequest: {
             /** Password */
@@ -1798,6 +1892,15 @@ export interface components {
             /** Error */
             error: string | null;
         };
+        /** MailLog */
+        MailLog: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Mails */
+            mails: components["schemas"]["LoggedMail"][];
+        };
         /** MailStatus */
         MailStatus: {
             /** Accounts */
@@ -1806,8 +1909,8 @@ export interface components {
             checking: boolean;
             /** Waiting */
             waiting: number;
-            /** Failed */
-            failed: components["schemas"]["UnreadMail"][];
+            /** Problems */
+            problems: components["schemas"]["Problem"][];
         };
         /** NetworkUpdate */
         NetworkUpdate: {
@@ -1820,6 +1923,23 @@ export interface components {
         NewThreadResponse: {
             /** Thread Id */
             thread_id: string;
+        };
+        /** Problem */
+        Problem: {
+            /** Id */
+            id: number;
+            /** Source */
+            source: string;
+            /** Message */
+            message: string;
+            /** First At */
+            first_at: number;
+            /** Last At */
+            last_at: number;
+            /** Times */
+            times: number;
+            /** Solved At */
+            solved_at: number | null;
         };
         /** ReflectionHistoryItem */
         ReflectionHistoryItem: {
@@ -1866,6 +1986,17 @@ export interface components {
             what_had_friction?: string | null;
             /** Adjustments */
             adjustments?: string | null;
+        };
+        /** RejectedEvent */
+        RejectedEvent: {
+            /** Title */
+            title: string;
+            /** Date */
+            date: string;
+            /** Quote */
+            quote: string;
+            /** Why */
+            why: string;
         };
         /** Reminder */
         Reminder: {
@@ -2177,17 +2308,6 @@ export interface components {
         TranscribeResponse: {
             /** Transcription */
             transcription: string;
-        };
-        /** UnreadMail */
-        UnreadMail: {
-            /** Account */
-            account: string;
-            /** Sender */
-            sender: string;
-            /** Subject */
-            subject: string;
-            /** Link */
-            link: string;
         };
         /** UpcomingEvent */
         UpcomingEvent: {
@@ -3440,6 +3560,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mail_log_mail_log_get: {
+        parameters: {
+            query?: {
+                group?: ("event" | "asked" | "known" | "nothing" | "waiting" | "failed") | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: {
+                auth?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailLog"];
                 };
             };
             /** @description Validation Error */

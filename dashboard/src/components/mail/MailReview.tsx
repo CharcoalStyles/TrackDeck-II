@@ -79,7 +79,7 @@ function ReviewRow({ event }: { event: FoundEvent }) {
     },
     onSettled: () =>
       Promise.all(
-        ['mail-events', 'upcoming', 'today'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
+        ['mail-events', 'mail-log', 'upcoming', 'today'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
       ),
   })
 

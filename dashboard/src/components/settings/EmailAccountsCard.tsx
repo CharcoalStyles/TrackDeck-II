@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { components } from '../../api/schema'
+import CheckMailButton from '../mail/CheckMailButton'
 import Card from '../Card'
 
 type MailAccount = components['schemas']['MailAccount']
@@ -31,14 +33,6 @@ export default function EmailAccountsCard() {
     refetchInterval: (q) => (q.state.data?.checking ? 3000 : 30000),
   })
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['mail'] })
-  const check = useMutation({
-    mutationFn: async () => {
-      const { error } = await api.POST('/mail/check')
-      if (error) throw new Error()
-      await new Promise((resolve) => setTimeout(resolve, 1000)) // it starts in the background
-    },
-    onSettled: refresh,
-  })
   const data = query.data
   const active = data?.accounts.some((a) => a.signed_in)
 
@@ -58,39 +52,10 @@ export default function EmailAccountsCard() {
       </ul>
       {active && data && (
         <div className="mt-4 flex flex-wrap items-center gap-4 text-sm">
-          <button
-            type="button"
-            disabled={check.isPending || data.checking}
-            onClick={() => check.mutate()}
-            className="rounded bg-accent px-3 py-1 font-semibold text-black hover:bg-accent-hover disabled:opacity-50"
-          >
-            {data.checking ? 'Checking...' : 'Check now'}
-          </button>
-          {data.waiting > 0 && (
-            <span className="text-text-muted">
-              {data.waiting} email{data.waiting === 1 ? '' : 's'} still to be read by the writer model
-            </span>
-          )}
-          {check.isError && <span className="text-danger">Couldn't start the check.</span>}
-        </div>
-      )}
-      {!!data?.failed.length && (
-        <div className="mt-4 text-sm">
-          <p className="text-text-muted">These looked like bookings but couldn't be read, so check them yourself:</p>
-          <ul className="mt-1 list-disc pl-5">
-            {data.failed.map((mail, i) => (
-              <li key={i} className="break-words">
-                {mail.link.startsWith('https://') ? (
-                  <a href={mail.link} target="_blank" rel="noreferrer" className="text-accent hover:underline">
-                    {mail.subject || '(no subject)'}
-                  </a>
-                ) : (
-                  mail.subject || '(no subject)'
-                )}
-                {mail.sender && <span className="text-text-muted"> from {mail.sender}</span>}
-              </li>
-            ))}
-          </ul>
+          <CheckMailButton checking={data.checking} />
+          <Link to="/email" className="text-accent hover:underline">
+            See what was found, and any problems
+          </Link>
         </div>
       )}
     </Card>

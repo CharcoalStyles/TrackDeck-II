@@ -1,13 +1,16 @@
 """
 utils/mail_store.py
 -------------------
-What jobs/mail_ingest.py remembers about email. Three tables in app.db:
+What jobs/mail_ingest.py remembers about email. Four tables in app.db:
 
 mail_accounts  per account: how far it has been read (an opaque cursor, see
                utils/mail_sources.py), how the last check went and, for
                Outlook.com, the sign-in token.
-mail_seen      every message looked at and what came of it. A message waiting
-               for the model keeps its text in `body` until it is read.
+mail_seen      every message looked at, what came of it and why (`detail`, JSON,
+               shown on the Email page). `body` is the text the model reads;
+               it is dropped a month after the email was dealt with.
+mail_problems  what went wrong and when: a mailbox, the model or the calendar
+               not answering. The same thing over and over is one row.
 mail_events    every event found, keyed by what identifies the booking
                (`source_key`), so a later update or cancellation finds it.
                'pending' rows are the review queue. The id is also the secret
@@ -17,11 +20,15 @@ Plain blocking sqlite3, like the other stores.
 """
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from typing import Optional
 
 from utils import db
+
+KEEP_BODY_SECONDS = 30 * 24 * 60 * 60
+KEEP_PROBLEMS_SECONDS = 90 * 24 * 60 * 60
 
 _EVENT_FIELDS = (
     "account", "message_id", "source_key", "action", "status", "origin", "title", "start", "end", "all_day",
@@ -54,9 +61,31 @@ def init_db() -> None:
                 subject TEXT NOT NULL DEFAULT '',
                 link TEXT NOT NULL DEFAULT '',
                 outcome TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '{}',
                 body TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0,
+                handled_at INTEGER NOT NULL,
                 PRIMARY KEY (account, message_id)
+            )
+            """
+        )
+        # Made by the first version of this table, before it kept reasons.
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(mail_seen)")}
+        if "detail" not in columns:
+            conn.execute("ALTER TABLE mail_seen ADD COLUMN detail TEXT NOT NULL DEFAULT '{}'")
+            conn.execute("ALTER TABLE mail_seen ADD COLUMN handled_at INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE mail_seen SET handled_at = received_at")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_mail_seen_received ON mail_seen(received_at)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS mail_problems (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                message TEXT NOT NULL,
+                first_at INTEGER NOT NULL,
+                last_at INTEGER NOT NULL,
+                times INTEGER NOT NULL DEFAULT 1,
+                solved_at INTEGER
             )
             """
         )
@@ -146,13 +175,14 @@ def is_seen(account: str, message_id: str) -> bool:
 
 def record_seen(
     account: str, message_id: str, outcome: str, *, received_at: int, sender: str = "", subject: str = "",
-    link: str = "", body: Optional[str] = None,
+    link: str = "", body: Optional[str] = None, detail: Optional[dict] = None,
 ) -> None:
     with db.connect() as conn:
         conn.execute(
-            "INSERT OR REPLACE INTO mail_seen (account, message_id, received_at, sender, subject, link, outcome, body) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (account, message_id, received_at, sender, subject, link, outcome, body),
+            "INSERT OR REPLACE INTO mail_seen (account, message_id, received_at, sender, subject, link, outcome, "
+            "body, detail, handled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (account, message_id, received_at, sender, subject, link, outcome, body, json.dumps(detail or {}),
+             int(time.time())),
         )
 
 
@@ -169,25 +199,30 @@ def count_waiting() -> int:
         return conn.execute("SELECT COUNT(*) FROM mail_seen WHERE outcome = 'waiting'").fetchone()[0]
 
 
-def list_failed(since: int) -> list[dict]:
-    """Emails nothing could be made of, newest first."""
+def update_detail(account: str, message_id: str, **values) -> None:
+    """Adds to what is known about how a message was dealt with."""
     with db.connect() as conn:
-        return [dict(r) for r in conn.execute(
-            "SELECT account, sender, subject, link, received_at FROM mail_seen "
-            "WHERE outcome = 'failed' AND received_at >= ? ORDER BY received_at DESC", (since,)
-        ).fetchall()]
-
-
-def finish_waiting(account: str, message_id: str, outcome: str) -> None:
-    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT detail FROM mail_seen WHERE account = ? AND message_id = ?", (account, message_id)
+        ).fetchone()
         conn.execute(
-            "UPDATE mail_seen SET outcome = ?, body = NULL WHERE account = ? AND message_id = ?",
-            (outcome, account, message_id),
+            "UPDATE mail_seen SET detail = ? WHERE account = ? AND message_id = ?",
+            (json.dumps({**json.loads(row["detail"]), **values}), account, message_id),
         )
 
 
-def note_attempt(account: str, message_id: str) -> int:
+def finish_waiting(account: str, message_id: str, outcome: str, **detail) -> None:
+    update_detail(account, message_id, **detail)
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE mail_seen SET outcome = ?, handled_at = ? WHERE account = ? AND message_id = ?",
+            (outcome, int(time.time()), account, message_id),
+        )
+
+
+def note_attempt(account: str, message_id: str, error: str) -> int:
     """Counts one failed model read; returns the total."""
+    update_detail(account, message_id, error=error)
     with db.connect() as conn:
         conn.execute(
             "UPDATE mail_seen SET attempts = attempts + 1 WHERE account = ? AND message_id = ?", (account, message_id)
@@ -195,6 +230,60 @@ def note_attempt(account: str, message_id: str) -> int:
         return conn.execute(
             "SELECT attempts FROM mail_seen WHERE account = ? AND message_id = ?", (account, message_id)
         ).fetchone()[0]
+
+
+def list_seen(outcomes: tuple[str, ...] = (), limit: int = 50, offset: int = 0) -> list[dict]:
+    """Messages looked at, newest first; all of them if no outcomes are named."""
+    where = f"WHERE outcome IN ({', '.join('?' * len(outcomes))}) " if outcomes else ""
+    with db.connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM mail_seen {where}ORDER BY received_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            (*outcomes, limit, offset),
+        ).fetchall()
+    return [{**dict(r), "detail": json.loads(r["detail"])} for r in rows]
+
+
+def count_seen() -> dict[str, int]:
+    """Outcome -> how many messages."""
+    with db.connect() as conn:
+        return {r[0]: r[1] for r in conn.execute("SELECT outcome, COUNT(*) FROM mail_seen GROUP BY outcome")}
+
+
+def prune() -> None:
+    now = int(time.time())
+    with db.connect() as conn:
+        conn.execute("UPDATE mail_seen SET body = NULL WHERE body IS NOT NULL AND outcome != 'waiting' "
+                     "AND handled_at < ?", (now - KEEP_BODY_SECONDS,))
+        conn.execute("DELETE FROM mail_problems WHERE last_at < ?", (now - KEEP_PROBLEMS_SECONDS,))
+
+
+# --- problems ---------------------------------------------------------------
+
+def note_problem(source: str, message: str) -> None:
+    now = int(time.time())
+    with db.connect() as conn:
+        repeated = conn.execute(
+            "UPDATE mail_problems SET last_at = ?, times = times + 1 "
+            "WHERE source = ? AND message = ? AND solved_at IS NULL", (now, source, message),
+        ).rowcount
+        if not repeated:
+            conn.execute("INSERT INTO mail_problems (source, message, first_at, last_at) VALUES (?, ?, ?, ?)",
+                         (source, message, now, now))
+
+
+def solve_problems(source: str) -> None:
+    """The source answered, so whatever was wrong with it is over."""
+    with db.connect() as conn:
+        conn.execute("UPDATE mail_problems SET solved_at = ? WHERE source = ? AND solved_at IS NULL",
+                     (int(time.time()), source))
+
+
+def list_problems(limit: int = 20) -> list[dict]:
+    """Ongoing ones first, then the latest."""
+    with db.connect() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM mail_problems ORDER BY solved_at IS NOT NULL, last_at DESC, id DESC LIMIT ?", (limit,)
+        ).fetchall()]
 
 
 # --- events -----------------------------------------------------------------

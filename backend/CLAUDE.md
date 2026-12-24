@@ -102,7 +102,7 @@ for a test: stores resolve `data/<name>` relative to cwd and would otherwise tou
 | Day plans and reflections | `plans`, `plan_tasks`, `plan_fixed_blocks` tables (`utils/plans_store.py`) |
 | Daily, weekly, monthly reviews | `reviews` table (`utils/reviews.py`) |
 | What happened and from where | `data/logs/events-YYYY-MM.jsonl` (`utils/event_log.py`) |
-| Emails looked at, events found in them, the Outlook sign-in | `mail_seen`, `mail_events`, `mail_accounts` tables (`utils/mail_store.py`) |
+| Emails looked at, events found in them, the Outlook sign-in | `mail_seen`, `mail_events`, `mail_accounts`, `mail_problems` tables (`utils/mail_store.py`) |
 | Calendar | CalDAV (Radicale) |
 
 `data/app.db` (`utils/db.py`) holds content as well as configuration, so it is never disposable. It
@@ -231,7 +231,8 @@ when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `mon
   (`routes/mail.py`, `static/mail-event.html`). Don't loosen that: email is written by strangers.
   An event's calendar UID is `mail-` plus a hash of what identifies the booking, so writes can be
   repeated. A mailbox's cursor never passes an email the calendar was down for, and emails for the
-  model wait in `mail_seen` while LM Studio is off.
+  model wait in `mail_seen` while LM Studio is off. Every outcome carries a reason (`Decision`,
+  `Triage`, `NotBackedUp`) shown on the Email page; a new branch needs one too.
 - **Day planning** is ad hoc: `routes/day_planning.py` `POST /day-plans/run` saves the tasks into that
   day's plan (`utils/plans_store.py`) and runs a `day_planning` agent turn. `utils/planning.py` orders tasks from
   task-library order hints ("before X" / "after Y").
@@ -269,7 +270,7 @@ reminders, event alarms and bedtime, 8 for errors, 10 for an event alarm nobody 
   alarms. Weather is Open-Meteo.
 - **Dashboard** (`../dashboard/`) — React + TypeScript SPA (Vite, Tailwind, TanStack Query,
   react-router) served from `DASHBOARD_DIST` (default `../dashboard/dist`) by `main.py`'s `serve_spa` catch-all (registered last). Pages:
-  Home (Today pane with day navigation + Captures), Chat (tiny), Upcoming, Reminders, Day planning (with the
+  Home (Today pane with day navigation + Captures), Chat (tiny), Upcoming, Email, Reminders, Day planning (with the
   end-of-day reflection), History (read-only, `routes/history.py`), Settings (with alert sounds) and Admin (`routes/admin.py`: run a job now,
   device telemetry, device errors, writer log). `/captures` and `/reflection` redirect.
   `src/api/schema.ts` is generated from the live OpenAPI schema; `static/checkin.html` and
