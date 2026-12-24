@@ -57,6 +57,7 @@ export default function AppShell() {
 const PAGES = [
   { to: "/", label: "Home" },
   { to: "/chat", label: "Chat" },
+  { to: "/upcoming", label: "Upcoming" },
   { to: "/reminders", label: "Reminders" },
   { to: "/day-planning", label: "Day planning" },
   { to: "/history", label: "History" },

@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 import auth
 from jobs.bedtime import send_bedtime_reminder
-from jobs.calendar_sync import sync_calendar_reminders
+from jobs.calendar_sync import sync_event_alarms
 from jobs.captures_due import nudge_due_captures
 from jobs.checkin import trigger_test_checkin
 from jobs.evening import send_evening_message
@@ -56,7 +56,7 @@ JOBS: dict[str, Job] = {
     "monthly-review": Job("Monthly review", "Writes the monthly review and sends it.", send_monthly_review),
     "bedtime": Job("Bedtime nudge", "Sends the bedtime push.", send_bedtime_reminder),
     "due-captures": Job("Due captures", "Sends the push for captures due today, if any.", nudge_due_captures),
-    "calendar-sync": Job("Calendar sync", "Checks the calendar for new or moved events.", sync_calendar_reminders),
+    "calendar-sync": Job("Calendar sync", "Checks the calendar and sets the alarms for what is on it.", sync_event_alarms),
     "checkin": Job("Check-in", "Fires a check-in prompt now, outside the day's count.", trigger_test_checkin),
     "test-reminder": Job(
         "Test reminder", "Sets a reminder 10 minutes from now, so the device has time to sync it.",

@@ -158,6 +158,27 @@ def test_render_calendar_formats_local_sorted_events(env, monkeypatch):
     assert seen["range"] == ("20261021T130000Z", "20261022T130000Z")
 
 
+def test_render_calendar_names_the_alarm_and_all_day_events(env, monkeypatch):
+    from utils import alarms_store
+
+    alarms_store.init_db()
+    monkeypatch.setattr(settings, "timezone", "Australia/Canberra")
+    start = int(_at(19).timestamp())
+    alarms_store.replace_pending(
+        [{"event_uid": "a", "event_start": start, "all_day": False, "due_at": start - s, "title": "Film", "location": ""}
+         for s in (86400, 7200)], start)
+    monkeypatch.setattr("utils.caldav_client.get_events_in_range", lambda s, e: {"success": True, "events": [
+        {"uid": "a", "summary": "Film", "start": "20261022T080000Z", "end": "20261022T090000Z"},
+        {"uid": "b", "summary": "Camp", "all_day": True, "start": "20261021", "end": "20261025"},
+        {"uid": "c", "summary": "Bin day", "all_day": True, "start": "20261022", "end": "20261023"},
+    ]})
+    assert day_context.render_calendar(DAY, DAY).splitlines() == [
+        "- Thu 22 Oct to Sat 24 Oct all day Camp",
+        "- Thu 22 Oct all day Bin day",
+        "- Thu 22 Oct 19:00-20:00 Film (alarm Wed 19:00)",
+    ]
+
+
 def test_render_calendar_degrades_to_empty(env, monkeypatch):
     def boom(start, end):
         raise RuntimeError("down")
@@ -434,6 +455,18 @@ def test_weekly_push_is_clipped(env, monkeypatch):
     assert sent[0][0] == "Weekly review" and len(sent[0][1]) <= review_jobs.PUSH_CHARS
     # Email carries the full text, not the clipped push.
     assert emails[0][0] == "Weekly review" and len(emails[0][1]) > review_jobs.PUSH_CHARS
+
+
+def test_weekly_review_lists_next_week_even_in_the_shortened_push(env, monkeypatch):
+    asked = []
+    monkeypatch.setattr(
+        day_context, "render_calendar", lambda a, b, **kw: asked.append((a, b)) or "- Tue 27 Oct 18:00 Gig (alarm 16:00)")
+    monkeypatch.setattr(review_jobs, "write", lambda p, **k: "word " * 400)
+    _, text = review_jobs.compose_weekly_review(date(2026, 10, 25))
+    assert text.endswith("Next week:\n- Tue 27 Oct 18:00 Gig (alarm 16:00)")
+    assert asked[-1] == (date(2026, 10, 26), date(2026, 11, 1))
+    push = review_jobs._push_text(text)
+    assert len(push) <= review_jobs.PUSH_CHARS and push.endswith("Gig (alarm 16:00)")
 
 
 def test_morning_failure_notifies(env, monkeypatch):

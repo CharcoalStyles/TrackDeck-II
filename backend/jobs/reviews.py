@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 REVIEW_PRIORITY = 3
 PUSH_CHARS = 900
+NEXT_WEEK = "\n\nNext week:\n"
 
 WEEKLY_PROMPT = """You are the user's personal assistant, writing their weekly review for \
 {label}. Write three short paragraphs: what the week held, what carried over or stayed \
@@ -118,6 +119,10 @@ def compose_weekly_review(on: date | None = None):
     key, prompt = build_weekly_prompt(on)
     text = write(prompt, temperature=0.6)
     monday, sunday = week_bounds(on)
+    # Listed by code, not the writer, so nothing coming up can be left out.
+    ahead = day_context.render_calendar(sunday + timedelta(days=1), sunday + timedelta(days=7), generated=False)
+    if ahead:
+        text = text.rstrip() + NEXT_WEEK + ahead
     title = f"Weekly review — {key} ({monday.strftime('%d %b')} to {sunday.strftime('%d %b %Y')})"
     reviews.write_review("weekly", key, title, text)
     return key, text
@@ -135,7 +140,13 @@ def compose_monthly_review(on: date | None = None):
 
 
 def _push_text(text: str) -> str:
-    return text if len(text) <= PUSH_CHARS else text[: PUSH_CHARS - 3].rstrip() + "..."
+    """Shortened for the phone. Next week's events are kept, since those are
+    what still needs acting on, and the writing before them is cut instead."""
+    if len(text) <= PUSH_CHARS:
+        return text
+    body, mark, ahead = text.rpartition(NEXT_WEEK)
+    tail = mark + ahead if mark and len(ahead) < PUSH_CHARS * 2 // 3 else ""
+    return (body if tail else text)[: PUSH_CHARS - 3 - len(tail)].rstrip() + "..." + tail
 
 
 async def send_weekly_review() -> None:

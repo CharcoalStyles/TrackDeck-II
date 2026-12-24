@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { components } from '../api/schema'
 import Card from '../components/Card'
+import EventAlertsCard from '../components/settings/EventAlertsCard'
 import AlertSoundsCard from '../components/settings/AlertSoundsCard'
 import SaveStatus, { type SaveState } from '../components/SaveStatus'
 
@@ -36,6 +37,7 @@ export default function SettingsPage() {
       <ModelsCard data={data} onSaved={invalidate} />
       <LocationTimeCard data={data} onSaved={invalidate} />
       <ScheduleCard data={data} onSaved={invalidate} />
+      <EventAlertsCard />
       <NotificationsCard data={data} onSaved={invalidate} />
       <PlanningCard data={data} onSaved={invalidate} />
       <SyncCard data={data} onSaved={invalidate} />

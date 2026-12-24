@@ -161,15 +161,14 @@ def update_calendar_event(uid: str, title: str, start: str, end: str, descriptio
     logger.info("Updating event with UID: %s to %s from %s to %s", uid, title, start_UTC, end_UTC)
 
     # The save is a full replace, and the tool model often omits fields it
-    # isn't changing; carry those over instead of silently blanking them.
-    if description is None or location is None:
-        current = get_event(uid)
-        if current.get("success"):
-            existing = current.get("event", {})
-            if description is None:
-                description = existing.get("description")
-            if location is None:
-                location = existing.get("location")
+    # isn't changing; carry those over instead of silently blanking them. The
+    # event's own reminders are never the model's to change.
+    current = get_event(uid)
+    existing = current.get("event", {}) if current.get("success") else {}
+    if description is None:
+        description = existing.get("description")
+    if location is None:
+        location = existing.get("location")
 
     response = create_or_update_event(
         uid=uid,
@@ -179,6 +178,7 @@ def update_calendar_event(uid: str, title: str, start: str, end: str, descriptio
         description=description,
         location=location,
         rrule=recurrence,
+        alarm_minutes=existing.get("alarm_minutes", ()),
     )
 
     if response.get("success"):
@@ -261,6 +261,7 @@ def move_calendar_event(event: str, new_start: str) -> str:
         description=ev.get("description"),
         location=ev.get("location"),
         rrule=None,
+        alarm_minutes=ev.get("alarm_minutes", ()),
     )
     if response.get("success"):
         event_log.note_artifact(

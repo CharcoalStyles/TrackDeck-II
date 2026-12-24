@@ -155,11 +155,27 @@ def _parse_ics(value: str | None) -> datetime | None:
         return None
 
 
+def _next_alarms() -> dict[tuple[str, int], int]:
+    """(event uid, start) -> when its next alarm rings."""
+    from utils import alarms_store
+
+    try:
+        pending = alarms_store.list_pending()
+    except Exception as e:
+        logger.warning("Alarm fetch for context failed: %s", e)
+        return {}
+    found: dict[tuple[str, int], int] = {}
+    for alarm in pending:  # soonest first
+        found.setdefault((alarm["event_uid"], alarm["event_start"]), alarm["due_at"])
+    return found
+
+
 def render_calendar(first: date, last: date, *, generated: bool = True) -> str:
     """Calendar events from the start of `first` to the end of `last`, in
-    local time, soonest first. Empty string when none or CalDAV is down.
+    local time, soonest first, each with when its next alarm rings. Empty
+    string when none or CalDAV is down.
     `generated=False` leaves out the sprint/break blocks a day plan creates."""
-    from utils.caldav_client import get_events_in_range
+    from utils.caldav_client import event_bounds, get_events_in_range
 
     tz = settings.zoneinfo()
     start = _day_start(first)
@@ -174,19 +190,35 @@ def render_calendar(first: date, last: date, *, generated: bool = True) -> str:
         return ""
     if not result.get("success"):
         return ""
+    alarms = _next_alarms()
     rows = []
     for event in result.get("events", []):
         if event.get("generated") and not generated:
             continue
-        begin = _parse_ics(event.get("start"))
+        title = event.get("summary") or "(untitled)"
+        try:
+            begin, finish = event_bounds(event)
+        except (KeyError, TypeError, ValueError):
+            continue
         if begin is None:
             continue
-        finish = _parse_ics(event.get("end"))
+        if event.get("all_day"):
+            last_day = finish - timedelta(hours=1)
+            days = f"{max(begin, start):%a %d %b}"
+            if last_day.date() > max(begin, start).date():
+                days += f" to {last_day:%a %d %b}"
+            rows.append((begin, f"- {days} all day {title}"))
+            continue
         begin_l = begin.astimezone(tz)
         when = f"{begin_l:%a %d %b %H:%M}"
-        if finish:
+        if finish > begin:
             when += f"-{finish.astimezone(tz):%H:%M}"
-        rows.append((begin, f"- {when} {event.get('summary') or '(untitled)'}"))
+        alarm = alarms.get((event.get("uid"), int(begin.timestamp())))
+        if alarm:
+            alarm_l = datetime.fromtimestamp(alarm, tz)
+            clock = f"{alarm_l:%H:%M}" if alarm_l.date() == begin_l.date() else f"{alarm_l:%a %H:%M}"
+            title += f" (alarm {clock})"
+        rows.append((begin, f"- {when} {title}"))
     rows.sort(key=lambda r: r[0])
     return "\n".join(line for _, line in rows)
 

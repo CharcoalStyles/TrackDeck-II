@@ -4,25 +4,22 @@ ESP-IDF firmware for a dual-purpose bedside device built on the Waveshare
 ESP32-S3-ePaper-1.54 V2 (non-touch board, ESP32-S3-PICO-1 SiP, Octal PSRAM,
 8MB flash).
 
-The device does two things on one physical board:
+The device does three things on one physical board:
 
 1. **Push-to-talk voice input** — press a button, speak, release; audio
    uploads to the backend fire-and-forget (no reply is ever read over HTTP).
 2. **Periodic deep-sleep sync + eink display** — wakes on an RTC alarm, pulls
    a 24h snapshot (check-ins, reminders, calendar events, weather) from the
    backend, renders it to the eink display, goes back to sleep.
-3. **Exact-time reminder wake + chime** — the device also wakes itself for a
-   reminder's exact `due_at` (independent of the regular poll interval) and
-   plays a short chime, using a compact reminder cache refreshed at the last
-   full sync so this wake costs no wifi/backend round-trip.
+3. **Exact-time alarms** — the device wakes itself for up to 8 cached alarms,
+   independent of the regular poll interval and of wifi. A calendar event rings
+   until BOOT is pressed (for at most 1 minute) and the press is reported to
+   the backend; a reminder chimes once.
 
-For check-ins and calendar events this device is a display/input surface,
-not the delivery mechanism — the backend's own scheduler and phone push
-notifications are what actually fire those. Reminders are the exception: the
-device wakes and chimes for them directly, in addition to whatever the
-backend/phone side does. A sync failure or stale display is a degraded UX,
-never a missed reminder — firmware must never let a retry loop, crash, or
-sync failure burn battery or brick the device.
+Alarms are the one thing the device delivers itself; the backend also pushes
+them to the phone. Check-ins and the agenda are display and input only. A sync
+failure or stale display is a degraded UX, never a missed alarm — firmware must
+never let a retry loop, crash, or sync failure burn battery or brick the device.
 
 The backend this firmware talks to (FastAPI + LangGraph) lives next door in
 `../backend/` of the TrackDeck-II repo; the `/device/sync` contract is

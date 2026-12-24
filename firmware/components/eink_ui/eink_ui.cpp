@@ -51,7 +51,7 @@ static const sync_checkin_t *find_live_checkin(const sync_snapshot_t &snap) {
 // no live check-in). `remaining` is deliberately not persisted anywhere
 // (unlike `next`, see eink_render_last_known() below) -- the raw
 // reminders/calendar_events arrays aren't RTC_DATA_ATTR-friendly
-// (sync_snapshot_t is ~8.4KB, far more than the RTC slow memory budget),
+// (sync_snapshot_t is tens of KB, far more than the RTC slow memory budget),
 // and a redraw-from-last-known cycle showing just "next up" with no lower
 // list is an acceptable approximation, not a fresh render.
 //
@@ -135,7 +135,7 @@ void eink_ensure_initialized(void) {
 // but e-ink has no undo -- once EPD_Display() overwrites it, the old
 // image is gone unless we redraw it from data we still have). Only the
 // final computed display values are kept, not the raw snapshot (which
-// wouldn't fit in RTC slow memory at ~8.4KB).
+// wouldn't fit in RTC slow memory at tens of KB).
 RTC_DATA_ATTR last_screen_t s_last_screen = {};
 
 // Footer strip (bottom-right "N/15" queued-voice-note badge + bottom-left
@@ -162,7 +162,7 @@ void eink_ui_draw_pending_voice_badge(int count, int max_count, const char *noti
 }
 
 // Shared by eink_render()'s reminder-override branch and
-// handle_reminder_only_wake() (the two places a reminder that just
+// handle_alarm_wake() (the two places a reminder that just
 // activated takes over the screen): clear, status bar + dashboard on the
 // reminder, queued-voice indicator, flip. Owns EPD_Clear/EPD_Display
 // itself since both callers always want the whole screen replaced, never
@@ -183,26 +183,19 @@ void draw_reminder_override_screen(bool has_weather, const sync_weather_t &weath
     EPD_Display();
 }
 
-// F9: override_reminder is non-null only when handle_due_reminder() just
-// fired this cycle -- a reminder that just activated always takes over
+// F9: override_reminder is non-null only when a reminder just chimed
+// this cycle -- a reminder that just activated always takes over
 // the screen from a live check-in, unconditionally. Built directly from
 // override_reminder rather than reused from find_today_items()'s own scan
 // (which merges reminders+calendar events and could in principle land on
 // a different item) so what's drawn always matches what actually chimed.
-void eink_render(const sync_snapshot_t &snap, int battery_pct, const sync_soonest_reminder_t *override_reminder) {
+void eink_render(const sync_snapshot_t &snap, int battery_pct, const next_item_t *override_reminder) {
     const sync_checkin_t *live_checkin = nullptr;
     next_item_t next = {};
-    next_item_t reminder_item = {};
     const char *render_kind;
 
     if (override_reminder) {
-        reminder_item.have_next = true;
-        reminder_item.is_event = false;
-        reminder_item.at = override_reminder->due_at;
-        strncpy(reminder_item.label, override_reminder->message, sizeof(reminder_item.label) - 1);
-        reminder_item.label[sizeof(reminder_item.label) - 1] = '\0';
-
-        draw_reminder_override_screen(snap.has_weather, snap.weather, battery_pct, reminder_item);
+        draw_reminder_override_screen(snap.has_weather, snap.weather, battery_pct, *override_reminder);
         render_kind = "reminder-override";
     } else {
         live_checkin = find_live_checkin(snap);
@@ -240,7 +233,7 @@ void eink_render(const sync_snapshot_t &snap, int battery_pct, const sync_soones
     }
     s_last_screen.has_weather = snap.has_weather;
     s_last_screen.weather = snap.weather;
-    s_last_screen.next = override_reminder ? reminder_item : next;
+    s_last_screen.next = override_reminder ? *override_reminder : next;
 }
 
 // F6/F8: redraws whatever eink_render() last actually drew, using the
@@ -290,6 +283,22 @@ void eink_show_message(const char *message) {
     ui_screens_render_message(message);
     EPD_Display();
     ESP_LOGI(TAG, "e-ink message shown: %s", message);
+}
+
+void eink_show_alarm(const sync_alarm_t &alarm) {
+    char when[32] = "";
+    if (alarm.has_event_start) {
+        time_t start = (time_t)alarm.event_start;
+        struct tm local_tm;
+        localtime_r(&start, &local_tm);
+        // The weekday only for an alarm that rings a day or more ahead.
+        strftime(when, sizeof(when), is_same_local_day(alarm.event_start, time(nullptr)) ? "%H:%M" : "%a %H:%M", &local_tm);
+    }
+    eink_ensure_initialized();
+    EPD_Clear();
+    ui_screens_render_alarm(when, alarm.title, alarm.location);
+    EPD_Display();
+    ESP_LOGI(TAG, "e-ink alarm shown");
 }
 
 // F7: recording a reply to a live check-in keeps the dashboard's check-in

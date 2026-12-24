@@ -21,6 +21,8 @@ dependencies = [
     "itsdangerous>=2.2.0",
     "python-dateutil>=2.9.0.post0",
     "requests>=2.32",
+    "icalendar>=7.3.3",
+    "recurring-ical-events>=3.10.3",
 ]
 
 [dependency-groups]

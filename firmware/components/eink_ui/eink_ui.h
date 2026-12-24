@@ -40,7 +40,11 @@ void draw_reminder_override_screen(bool has_weather, const sync_weather_t &weath
 
 // Main sync-driven render (live check-in, dashboard, or reminder
 // override). Updates s_last_screen.
-void eink_render(const sync_snapshot_t &snap, int battery_pct, const sync_soonest_reminder_t *override_reminder);
+void eink_render(const sync_snapshot_t &snap, int battery_pct, const next_item_t *override_reminder);
+
+// Event alarm that is ringing: what, where, when it starts, and how to stop it.
+// Leaves s_last_screen alone, so the previous screen can still be restored.
+void eink_show_alarm(const sync_alarm_t &alarm);
 
 // Redraws from s_last_screen, no wifi/sync involved. notice is non-null
 // only when this cycle's sync failed (e.g. "SYNC FAILED").

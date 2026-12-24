@@ -141,6 +141,48 @@ static void parse_alert_sounds(const cJSON *root, sync_snapshot_t *out) {
     }
 }
 
+/* Needs parse_alert_sounds() to have run. */
+static void parse_alarms(const cJSON *root, sync_snapshot_t *out) {
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "alarms");
+    if (!cJSON_IsArray(arr)) {
+        out->alarms_valid = false;
+        return;
+    }
+    out->alarms_valid = true;
+    out->alarms_count = 0;
+    const cJSON *entry;
+    cJSON_ArrayForEach(entry, arr) {
+        if (out->alarms_count >= SYNC_MAX_ALARMS) {
+            break;
+        }
+        if (!cJSON_IsObject(entry)) {
+            continue;
+        }
+        sync_alarm_t *a = &out->alarms[out->alarms_count];
+        memset(a, 0, sizeof(*a));
+        if (!get_str_field(entry, "id", a->id, sizeof(a->id)) || !get_int64_field(entry, "due_at", &a->due_at)) {
+            continue; // can't be rung or acknowledged without both
+        }
+        char kind[SYNC_STR_SHORT_LEN] = "";
+        get_str_field(entry, "kind", kind, sizeof(kind));
+        a->is_event = strcmp(kind, "event") == 0;
+        get_str_field(entry, "title", a->title, sizeof(a->title));
+        get_str_field(entry, "location", a->location, sizeof(a->location));
+        a->has_event_start = get_int64_field(entry, "event_start", &a->event_start);
+
+        char sound_id[SYNC_STR_ID_LEN] = "";
+        get_str_field(entry, "alert_sound_id", sound_id, sizeof(sound_id));
+        for (int i = 0; sound_id[0] != '\0' && i < out->alert_sounds_count; i++) {
+            if (strcmp(out->alert_sounds[i].id, sound_id) == 0) {
+                copy_str(a->alert_sound_id, sizeof(a->alert_sound_id), sound_id);
+                a->alert_sound_volume = out->alert_sounds[i].volume;
+                break;
+            }
+        }
+        out->alarms_count++;
+    }
+}
+
 static void parse_calendar_events(const cJSON *root, sync_snapshot_t *out) {
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "calendar_events");
     if (!cJSON_IsArray(arr)) {
@@ -218,48 +260,27 @@ bool sync_snapshot_parse(const char *json_text, sync_snapshot_t *out) {
     parse_reminders(root, out);
     parse_calendar_events(root, out);
     parse_alert_sounds(root, out);
+    parse_alarms(root, out);
     parse_weather(root, out);
 
     cJSON_Delete(root);
     return true;
 }
 
-sync_soonest_reminder_t sync_find_soonest_reminder(const sync_snapshot_t *snap) {
-    sync_soonest_reminder_t result;
-    memset(&result, 0, sizeof(result));
-
-    if (!snap->reminders_valid) {
-        return result;
-    }
-    for (int i = 0; i < snap->reminders_count; i++) {
-        if (!result.have_reminder || snap->reminders[i].due_at < result.due_at) {
-            result.have_reminder = true;
-            result.due_at = snap->reminders[i].due_at;
-            copy_str(result.id, sizeof(result.id), snap->reminders[i].id);
-            copy_str(result.message, sizeof(result.message), snap->reminders[i].message);
-            sync_resolve_alert_sound(snap, &snap->reminders[i], result.alert_sound_id,
-                                      sizeof(result.alert_sound_id), &result.alert_sound_volume);
+int sync_next_alarm(const sync_alarm_t *alarms, int count,
+                    const char handled_ids[][SYNC_STR_ID_LEN], int handled_count, int64_t now) {
+    int best = -1;
+    for (int i = 0; i < count; i++) {
+        if (alarms[i].due_at < now - SYNC_ALARM_RING_WINDOW_SECONDS) {
+            continue;
+        }
+        bool handled = false;
+        for (int j = 0; j < handled_count && !handled; j++) {
+            handled = strcmp(handled_ids[j], alarms[i].id) == 0;
+        }
+        if (!handled && (best < 0 || alarms[i].due_at < alarms[best].due_at)) {
+            best = i;
         }
     }
-    return result;
-}
-
-void sync_resolve_alert_sound(const sync_snapshot_t *snap, const sync_reminder_t *reminder,
-                               char *out_id, size_t out_id_size, int *out_volume) {
-    out_id[0] = '\0';
-    *out_volume = 100;
-
-    if (!reminder->has_alert_sound_id || reminder->alert_sound_id[0] == '\0') {
-        return;
-    }
-    if (!snap->alert_sounds_valid) {
-        return;
-    }
-    for (int i = 0; i < snap->alert_sounds_count; i++) {
-        if (strcmp(snap->alert_sounds[i].id, reminder->alert_sound_id) == 0) {
-            copy_str(out_id, out_id_size, reminder->alert_sound_id);
-            *out_volume = snap->alert_sounds[i].volume;
-            return;
-        }
-    }
+    return best;
 }

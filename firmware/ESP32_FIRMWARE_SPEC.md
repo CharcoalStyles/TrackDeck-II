@@ -23,17 +23,15 @@ A dual-purpose device, one physical board:
    to wifi, pulls a 24-hour snapshot of what's coming up (check-ins, reminders, calendar
    events, weather), renders it to the eink display, and goes back to sleep.
 
-**Important framing**: for check-ins/calendar events/bedtime nudges, this device is a
-*display and input surface*, not the delivery mechanism. The backend's own scheduler
-(APScheduler) and push notifications (Gotify, to the user's phone) are what actually fire
-those — that happens regardless of whether this device is online, charged, or even exists.
-Reminders are the one exception (F9, `PROJECT_PLAN.md`): the device wakes itself at a
-reminder's exact `due_at` and plays a chime through the speaker, independent of the backend's
-own delivery. That reminder-only wake never syncs over the network — it works from a small
-locally-cached `{id, due_at}` list refreshed at the last full sync — so it doesn't change the
-"never let a sync failure/retry loop/crash burn battery or brick the device" priority for
-everything else here: if firmware fails to sync, or the display shows stale data, that's
-still a degraded UX, not a missed reminder.
+3. **Alarms** — wakes itself for each entry of `alarms` (§3.1) and rings, from a cache that
+   needs no network (§4.4).
+
+**Important framing**: alarms are the one thing this device delivers itself, alongside the
+backend's push to the phone. For check-ins and bedtime nudges it is a *display and input
+surface*: the backend's scheduler (APScheduler) and push notifications (Gotify) fire those
+regardless of whether this device is online, charged, or even exists. If firmware fails to
+sync, or the display shows stale data, that's a degraded UX, not a missed alarm; never let a
+sync failure, retry loop or crash burn battery or brick the device.
 
 ## 2. Network & auth
 
@@ -59,7 +57,7 @@ still a degraded UX, not a missed reminder.
 
 ## 3. Endpoints
 
-Three endpoints, all under `BACKEND_BASE_URL`, all requiring the `auth` header above.
+Four endpoints, all under `BACKEND_BASE_URL`, all requiring the `auth` header above.
 
 ### 3.1 `POST /device/sync` — the main sync call
 
@@ -73,7 +71,8 @@ Call this every wake (scheduled or incidental). Request body is optional telemet
   "firmware_version": "0.1.0",
   "rssi_dbm": -61,
   "time_awake_ms": 2340,
-  "reset_reason": "deep_sleep_wake"
+  "reset_reason": "deep_sleep_wake",
+  "supports_alarms": true
 }
 ```
 
@@ -88,6 +87,7 @@ server-side, but use these conventions so the values are meaningful over time):
 | `rssi_dbm` | int | Current wifi signal strength. |
 | `time_awake_ms` | int | **Milliseconds from wake to the moment the `/device/sync` HTTP response is received.** This is the number that actually validates or refutes the battery-life estimate this project is being built around — measure it precisely, not loosely. |
 | `reset_reason` | string | ESP-IDF's `esp_reset_reason()`, stringified. Suggested mapping: `ESP_RST_POWERON`→`"power_on"`, `ESP_RST_DEEPSLEEP`→`"deep_sleep_wake"`, `ESP_RST_BROWNOUT`→`"brownout"`, `ESP_RST_INT_WDT`/`ESP_RST_TASK_WDT`/`ESP_RST_WDT`→`"watchdog"`, `ESP_RST_PANIC`→`"panic"`, anything else→`"unknown"`. This is the only visibility into a crash/brownout during the beta without a debugger attached — worth getting right. |
+| `supports_alarms` | bool | `true` from firmware that reads `alarms`. Without it the backend adds event alarms to `reminders[]`, for firmware before 0.9.0. |
 
 **Response** — a full 24-hour snapshot, rebuilt from scratch on every call (no delta/cursor
 concept — just replace whatever the device had cached with this). `now`, `timezone`,
@@ -125,6 +125,17 @@ capture:
       "event_uid": null
     }
   ],
+  "alarms": [
+    {
+      "id": "5b0c5b0e-6a0e-4b8e-9b53-2f1f6b1c7a10",
+      "kind": "event",
+      "due_at": 1785169800,
+      "title": "Dentist appointment",
+      "location": "12 Moore Street",
+      "event_start": 1785171600,
+      "alert_sound_id": null
+    }
+  ],
   "calendar_events": [
     {
       "uid": "a1b2c3d4-...",
@@ -156,7 +167,8 @@ Field meanings:
 | `bedtime` | "HH:MM" string | Local time the user's wind-down period starts — informational, for display if useful. |
 | `next_wake_at` | epoch seconds | When the next check-in is expected to fire (or tomorrow's earliest check-in window if none are queued today). Informational only — **do not** use this instead of `poll_interval_seconds` for scheduling the next wake; the flat poll interval is the actual cadence this device runs on. |
 | `checkins[]` | array | Pending check-ins due within 24h. `fired_at` is `null` until the check-in has actually fired (i.e. is "live"/awaiting a response) — see §3.3/§4.3 for what to do when it's set. |
-| `reminders[]` | array | Pending reminders (both manually-set and calendar-derived) due within 24h. `event_uid` is non-null only for calendar-derived reminders — informational, no action needed based on it. |
+| `reminders[]` | array | Pending reminders due within 24h, for display. The device rings from `alarms`, which repeats them. `event_uid` is informational. |
+| `alarms[]` | array | What the device rings for by itself: at most 8, soonest first, due within 24h, plus event alarms that fired in the last 10 minutes and aren't acknowledged yet. `kind` is `"event"` or `"reminder"`; `location`, `event_start` and `alert_sound_id` may be `null`. See §4.4. |
 | `calendar_events[]` | array | Raw calendar agenda for the next 24h, independent of whether an event has a reminder attached — for display context (e.g. "3pm: Dentist"), not actionable. `end` may be `null` for events with no end time. |
 | `weather` | object \| null | Current conditions + today's min/max/sunrise/sunset for the user's configured location. `null` if the weather service was unreachable this cycle — treat as "no weather data this cycle," not an error. `sunrise`/`sunset` are epoch seconds. |
 
@@ -198,6 +210,13 @@ user dismisses it rather than replying by voice. `{checkin_id}` is the `id` fiel
 is a *different* endpoint used by the backend's own magic-link phone/browser flow, which
 does not accept the `auth` device token at all. Only the `/device/checkin/{id}/skip` path
 (with `/device`) works from firmware.
+
+### 3.4 `POST /device/alarm/{alarm_id}/ack` — an event alarm was stopped
+
+No request body. `{alarm_id}` is the `id` of an `alarms[]` entry of kind `event`. Send it when BOOT
+was pressed, as soon as wifi is up: 90 seconds after `due_at` the backend pushes to the phone at the
+highest priority unless it has this. A 2xx or a 404 means done; on anything else keep the id across
+deep sleep and send it again next cycle.
 
 ## 4. Device behavior / state machine
 
@@ -245,6 +264,18 @@ present:
   - **Skip**: `POST /device/checkin/{id}/skip` (§3.3), no recording needed.
 - A `checkins[]` entry with `fired_at: null` is scheduled but not yet live — informational
   only ("next check-in around HH:MM"), not something to prompt a reply for yet.
+
+### 4.4 Alarms
+
+1. After every successful sync, replace the cached `alarms` with the ones received. Keep the cache
+   when a sync fails or the section is missing.
+2. Set the RTC alarm for the soonest alarm that hasn't rung, if that is before the next sync.
+3. Ring each alarm that is due, once per `id`: also when it came due during a sync, or is already due
+   when it arrives. One more than 10 minutes late is skipped.
+4. `kind: "event"`: show the start time, title and location, and repeat one chime (the sound
+   picked first) until BOOT is pressed, for at most 1 minute. Then do a full sync cycle, sending the acknowledgement (§3.4)
+   first if BOOT was pressed.
+5. `kind: "reminder"`: chime once and go back to sleep, without wifi. No acknowledgement.
 
 ## 5. Error handling / retry policy
 

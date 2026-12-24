@@ -29,10 +29,14 @@ def init_db() -> None:
                 rssi_dbm INTEGER,
                 time_awake_ms INTEGER,
                 reset_reason TEXT,
-                last_synced_at INTEGER NOT NULL
+                last_synced_at INTEGER NOT NULL,
+                supports_alarms INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        # Databases created before the device could ring event alarms lack the column.
+        if "supports_alarms" not in {row["name"] for row in conn.execute("PRAGMA table_info(device_state)")}:
+            conn.execute("ALTER TABLE device_state ADD COLUMN supports_alarms INTEGER NOT NULL DEFAULT 0")
 
 
 def record_sync(
@@ -43,15 +47,16 @@ def record_sync(
     time_awake_ms: Optional[int],
     reset_reason: Optional[str],
     synced_at: int,
+    supports_alarms: bool = False,
 ) -> None:
     with db.connect() as conn:
         conn.execute(
             """
             INSERT INTO device_state (
                 id, battery_mv, wake_reason, firmware_version, rssi_dbm,
-                time_awake_ms, reset_reason, last_synced_at
+                time_awake_ms, reset_reason, last_synced_at, supports_alarms
             )
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 battery_mv = excluded.battery_mv,
                 wake_reason = excluded.wake_reason,
@@ -59,9 +64,11 @@ def record_sync(
                 rssi_dbm = excluded.rssi_dbm,
                 time_awake_ms = excluded.time_awake_ms,
                 reset_reason = excluded.reset_reason,
-                last_synced_at = excluded.last_synced_at
+                last_synced_at = excluded.last_synced_at,
+                supports_alarms = excluded.supports_alarms
             """,
-            (battery_mv, wake_reason, firmware_version, rssi_dbm, time_awake_ms, reset_reason, synced_at),
+            (battery_mv, wake_reason, firmware_version, rssi_dbm, time_awake_ms, reset_reason, synced_at,
+             int(supports_alarms)),
         )
 
 

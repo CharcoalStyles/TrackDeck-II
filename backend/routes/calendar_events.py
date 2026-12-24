@@ -83,10 +83,11 @@ def _snapshot(event: dict) -> dict:
     }
 
 
-def _save(uid: str, snap: dict) -> None:
+def _save(uid: str, snap: dict, alarm_minutes=()) -> None:
     result = create_or_update_event(
         uid=uid, summary=snap["title"], start_iso=snap["start"], end_iso=snap["end"],
         description=snap["description"], location=snap["location"], rrule=None,
+        alarm_minutes=alarm_minutes,
     )
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=str(result.get("error") or "could not save the event"))
@@ -125,6 +126,8 @@ async def edit_event(
     event = found["event"]
     if event.get("rrule"):
         raise HTTPException(status_code=400, detail="This event repeats; change it in your calendar app.")
+    if event.get("all_day"):
+        raise HTTPException(status_code=400, detail="This event lasts all day; change it in your calendar app.")
 
     before = _snapshot(event)
     after = dict(before)
@@ -148,7 +151,7 @@ async def edit_event(
 
     changed = [f for f in _FIELDS if before[f] != after[f]]
     if changed:
-        await asyncio.to_thread(_save, uid, after)
+        await asyncio.to_thread(_save, uid, after, event.get("alarm_minutes", ()))
         event_log.log_event(
             "edit", artifact_type="calendar_event", action="update", id=uid, fields=changed,
             before={f: before[f] for f in changed}, after={f: after[f] for f in changed},

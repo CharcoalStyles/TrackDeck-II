@@ -18,8 +18,8 @@ from pydantic import BaseModel
 import auth
 from agent.settings import settings
 from utils import reminders_store
-from utils.caldav_client import get_events_in_range
-from utils.day_context import _ICS_FORMAT, _parse_ics, checkin_answers
+from utils.caldav_client import event_bounds, get_events_in_range
+from utils.day_context import _ICS_FORMAT, checkin_answers
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -30,6 +30,7 @@ class TodayEvent(BaseModel):
     title: str
     start: str
     end: Optional[str] = None
+    all_day: bool = False  # start is then "" and end null
     location: str = ""
     description: str = ""
     repeats: bool = False
@@ -69,10 +70,13 @@ def _events(day_start: datetime, day_end: datetime) -> list[dict]:
         return []
     rows = []
     for event in result.get("events", []) if result.get("success") else []:
-        begin = _parse_ics(event.get("start"))
+        all_day = bool(event.get("all_day"))
+        try:
+            begin, finish = event_bounds(event)
+        except (KeyError, TypeError, ValueError):
+            continue
         if begin is None:
             continue
-        finish = _parse_ics(event.get("end"))
         rows.append((begin, {
             "uid": event.get("uid"),
             "title": event.get("summary") or "(untitled)",
@@ -80,8 +84,9 @@ def _events(day_start: datetime, day_end: datetime) -> list[dict]:
             "description": event.get("description") or "",
             "repeats": bool(event.get("rrule")),
             "generated": bool(event.get("generated")),
-            "start": f"{begin.astimezone(tz):%H:%M}",
-            "end": f"{finish.astimezone(tz):%H:%M}" if finish else None,
+            "all_day": all_day,
+            "start": "" if all_day else f"{begin.astimezone(tz):%H:%M}",
+            "end": f"{finish.astimezone(tz):%H:%M}" if finish > begin and not all_day else None,
         }))
     return [row for _, row in sorted(rows, key=lambda r: r[0])]
 

@@ -303,6 +303,37 @@ void ui_screens_render_message(const char *message) {
     render_lvgl_canvas(PANEL_W, PANEL_H, 0, build_message_screen, (void *)message);
 }
 
+struct alarm_ctx_t {
+    const char *when;
+    const char *title;
+    const char *location;
+};
+
+static void add_alarm_label(lv_obj_t *screen, const lv_font_t *font, const char *text, int y, int height) {
+    lv_obj_t *label = lv_label_create(screen);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_width(label, PANEL_W - 16);
+    lv_obj_set_height(label, height);
+    lv_label_set_text(label, text);
+    lv_obj_set_pos(label, 8, y);
+}
+
+static void build_alarm_screen(lv_obj_t *screen, void *ctx_ptr) {
+    const alarm_ctx_t *ctx = (const alarm_ctx_t *)ctx_ptr;
+    add_alarm_label(screen, &font_nokia_24, ctx->when[0] ? ctx->when : "ALARM", 8, 28);
+    draw_divider(screen, 40);
+    add_alarm_label(screen, &font_nokia_16, ctx->title, 50, 72);
+    add_alarm_label(screen, &font_nokia_8, ctx->location, 130, 24);
+    draw_divider(screen, 164);
+    add_alarm_label(screen, &font_nokia_16, "BOOT = stop", 174, 20);
+}
+
+void ui_screens_render_alarm(const char *when, const char *title, const char *location) {
+    alarm_ctx_t ctx = {when, title, location};
+    render_lvgl_canvas(PANEL_W, PANEL_H, 0, build_alarm_screen, &ctx);
+}
+
 // Generic (font, text) stack, centered as one group -- currently only used
 // by the shutdown screen below, written generically in case a second
 // full-screen multi-line canvas shows up later.

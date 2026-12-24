@@ -6,6 +6,7 @@ import HomePage from './routes/HomePage'
 import ChatPage from './routes/ChatPage'
 import SettingsPage from './routes/SettingsPage'
 import RemindersPage from './routes/RemindersPage'
+import UpcomingPage from './routes/UpcomingPage'
 import DayPlanningPage from './routes/DayPlanningPage'
 import HistoryPage from './routes/HistoryPage'
 import AdminPage from './routes/AdminPage'
@@ -27,6 +28,7 @@ export default function App() {
           <Route path="/history" element={<HistoryPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/reminders" element={<RemindersPage />} />
+          <Route path="/upcoming" element={<UpcomingPage />} />
           <Route path="/day-planning" element={<DayPlanningPage />} />
           <Route path="/admin" element={<AdminPage />} />
           {/* Addresses that older pushes, emails and bookmarks still use. */}
