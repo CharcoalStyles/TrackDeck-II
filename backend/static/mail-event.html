@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Event from email — TRACKdeck</title>
+  <link rel="stylesheet" href="/static/css/theme.css">
+  <style>
+    .actions { display: flex; gap: 0.6rem; margin-top: 1rem; flex-wrap: wrap; }
+    .quote { border-left: 3px solid #444; padding-left: 0.7rem; color: #aaa; overflow-wrap: anywhere; }
+    #details p { margin: 0.4rem 0; overflow-wrap: anywhere; }
+  </style>
+</head>
+
+<!-- Opened by tapping a push, with no login: the id in the link is the only
+     key (see routes/mail.py). Everything shown came from an email, so it is
+     only ever set as text. -->
+<body>
+  <header>
+    <h1>TRACKdeck</h1>
+  </header>
+
+  <main>
+    <div class="card">
+      <h2 id="question">Loading…</h2>
+      <div id="details" hidden>
+        <p id="title"></p>
+        <p id="when"></p>
+        <p id="where"></p>
+        <p id="quote" class="quote"></p>
+        <p id="from" class="description"></p>
+        <div class="actions">
+          <button type="button" id="yes" class="primary-btn"></button>
+          <button type="button" id="no" class="secondary-btn"></button>
+        </div>
+      </div>
+      <p id="message" class="description" role="status"></p>
+    </div>
+  </main>
+
+  <script type="module">
+    const byId = (id) => document.getElementById(id);
+    const id = new URLSearchParams(location.search).get('id') || '';
+    const url = `/mail/link/${encodeURIComponent(id)}`;
+
+    function finish(text) {
+      byId('question').textContent = text;
+      byId('details').hidden = true;
+      byId('message').textContent = '';
+    }
+
+    async function errorText(response, fallback) {
+      const body = await response.json().catch(() => ({}));
+      return typeof body.detail === 'string' ? body.detail : fallback;
+    }
+
+    function show(id, text) {
+      byId(id).textContent = text;
+      byId(id).hidden = !text;
+    }
+
+    async function load() {
+      const response = await fetch(url).catch(() => null);
+      if (!response) return finish('Could not reach TRACKdeck. Reload to try again.');
+      if (!response.ok) return finish(await errorText(response, 'This link does not work any more.'));
+      const event = await response.json();
+      const cancel = event.action === 'cancel';
+      const start = new Date(event.start * 1000);
+      const day = start.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+      const time = start.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      byId('question').textContent = cancel ? 'Take this off your calendar?' : 'Is this one of yours?';
+      show('title', event.title);
+      show('when', event.all_day ? `${day}, no time given` : `${day}, ${time}${event.time_guessed ? ' (the time is a guess)' : ''}`);
+      show('where', event.location);
+      show('quote', event.quote);
+      show('from', `From ${event.sender}: ${event.subject}`);
+      byId('yes').textContent = cancel ? 'Take it off' : 'Add to calendar';
+      byId('no').textContent = cancel ? 'Keep it' : 'Dismiss';
+      byId('details').hidden = false;
+
+      const answer = async (action, done) => {
+        byId('yes').disabled = byId('no').disabled = true;
+        const response = await fetch(`${url}/${action}`, { method: 'POST' }).catch(() => null);
+        if (response?.ok || response?.status === 409) return finish(response.ok ? done : 'This one has already been answered.');
+        byId('yes').disabled = byId('no').disabled = false;
+        byId('message').textContent = response ? await errorText(response, 'That did not save.') : 'Could not reach TRACKdeck.';
+      };
+      byId('yes').onclick = () => answer('approve', cancel ? 'Taken off your calendar.' : 'On your calendar.');
+      byId('no').onclick = () => answer('dismiss', cancel ? 'Kept.' : 'Dismissed.');
+    }
+
+    load();
+  </script>
+</body>
+
+</html>

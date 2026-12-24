@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import type { components } from '../api/schema'
 import Card from '../components/Card'
 import EventAlertsCard from '../components/settings/EventAlertsCard'
+import EmailAccountsCard from '../components/settings/EmailAccountsCard'
 import AlertSoundsCard from '../components/settings/AlertSoundsCard'
 import SaveStatus, { type SaveState } from '../components/SaveStatus'
 
@@ -38,6 +39,7 @@ export default function SettingsPage() {
       <LocationTimeCard data={data} onSaved={invalidate} />
       <ScheduleCard data={data} onSaved={invalidate} />
       <EventAlertsCard />
+      <EmailAccountsCard />
       <NotificationsCard data={data} onSaved={invalidate} />
       <PlanningCard data={data} onSaved={invalidate} />
       <SyncCard data={data} onSaved={invalidate} />

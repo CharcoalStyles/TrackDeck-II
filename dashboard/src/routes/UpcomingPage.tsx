@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import type { components } from '../api/schema'
 import { useEventTypes } from '../hooks/useEventTypes'
 import AlertsEditor from '../components/alerts/AlertsEditor'
+import MailReview from '../components/mail/MailReview'
 import Card from '../components/Card'
 
 type UpcomingEvent = components['schemas']['UpcomingEvent']
@@ -48,6 +49,7 @@ export default function UpcomingPage() {
           .
         </p>
       </Card>
+      <MailReview />
       {query.isPending && <p className="text-sm text-text-muted">Loading...</p>}
       {query.isError && <p className="text-sm text-danger">Couldn't read the calendar. Try again in a minute.</p>}
       {query.isSuccess && events.length === 0 && (
@@ -96,6 +98,9 @@ function EventRow({ event, types }: { event: UpcomingEvent; types: EventType[] }
         <div className="break-words">
           {event.title}
           {event.location && <span className="text-sm text-text-muted"> · {event.location}</span>}
+          {event.from_email && (
+            <span className="ml-2 rounded bg-card-alt px-1 text-xs text-text-muted">from email</span>
+          )}
           {event.repeats && (
             <span className="ml-2 rounded bg-card-alt px-1 text-xs text-text-muted">repeats, changes apply to all</span>
           )}

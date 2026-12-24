@@ -20,6 +20,7 @@ from jobs.calendar_sync import sync_event_alarms
 from jobs.captures_due import nudge_due_captures
 from jobs.checkin import trigger_test_checkin
 from jobs.evening import send_evening_message
+from jobs.mail_ingest import check_mail
 from jobs.morning import send_morning_message
 from jobs.reminders import create_test_reminder
 from jobs.reviews import send_monthly_review, send_weekly_review
@@ -57,6 +58,7 @@ JOBS: dict[str, Job] = {
     "bedtime": Job("Bedtime nudge", "Sends the bedtime push.", send_bedtime_reminder),
     "due-captures": Job("Due captures", "Sends the push for captures due today, if any.", nudge_due_captures),
     "calendar-sync": Job("Calendar sync", "Checks the calendar and sets the alarms for what is on it.", sync_event_alarms),
+    "mail": Job("Check email", "Reads new mail in every mailbox and looks for events in it.", check_mail),
     "checkin": Job("Check-in", "Fires a check-in prompt now, outside the day's count.", trigger_test_checkin),
     "test-reminder": Job(
         "Test reminder", "Sets a reminder 10 minutes from now, so the device has time to sync it.",

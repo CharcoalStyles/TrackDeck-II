@@ -189,6 +189,37 @@ At the alert time the device rings until BOOT is pressed (for at most 1 minute) 
 a push. If nobody has pressed BOOT after 90 seconds, the phone gets a second push at the highest
 priority. While the device is offline, or on firmware from before 0.9.0, the first push already is.
 
+## Events from email
+
+Every 15 minutes `jobs/mail_ingest.py` reads new mail in up to three mailboxes, read-only, and puts the
+events it finds on the calendar, where they ring like any other. The first run goes back 90 days.
+
+- **Straight on the calendar:** calendar attachments, and the booking data (schema.org) that ticket,
+  airline and hotel emails carry. A later email about the same booking updates the event. An event
+  you deleted is not brought back.
+- **Asks you first:** anything the writer model read out of ordinary text, an event an email describes
+  but does not say you booked, and every cancellation. You get a push that opens a yes/no page, and
+  the same question is on Home and Upcoming, where you can correct it before adding it.
+
+Code checks what the model says: the words it quotes must be in the email and must mean that date.
+A time that isn't in the email is marked as a guess. Email is only ever sent to your own LM Studio.
+If that is off, the emails wait for it.
+
+Turn a mailbox on in `.env.docker` (local dev: `.env`), then recreate the container. Settings shows
+whether each one works.
+
+- **Personal (IMAP):** `PERSONAL_IMAP_USERNAME` and `PERSONAL_IMAP_PASSWORD`. The server defaults to
+  Namecheap PrivateEmail; `PERSONAL_IMAP_HOST`, `_PORT` and `_FOLDER` change it.
+- **Gmail:** turn on 2-Step Verification, make an [app password](https://myaccount.google.com/apppasswords),
+  and set `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD`. Archived mail is read too.
+- **Outlook.com / Hotmail:** Microsoft has no password access, so this needs an app registration of
+  your own, once. In the [Microsoft Entra admin center](https://entra.microsoft.com), under App
+  registrations, make a new one that supports personal Microsoft accounts, with no redirect URI, and
+  under Authentication allow public client flows. Put its Application (client) ID in
+  `OUTLOOK_CLIENT_ID`, then press "Sign in to Outlook" on the Settings page. Microsoft only lets you
+  register an app inside a directory, so a purely personal account has to get one first, for example by
+  signing up for Azure. The sign-in is kept in `app.db`; "Sign out" forgets it.
+
 ## Dashboard
 
 A React and TypeScript single-page app, served by FastAPI from its built `dist/`.
@@ -196,16 +227,16 @@ A React and TypeScript single-page app, served by FastAPI from its built `dist/`
 - **Home** — a Today pane (any day, with navigation; add, edit and delete events) beside the
   Captures list (due days, voice badges, tick, edit, delete and convert)
 - **Chat** — a deliberately small chat page
-- **Upcoming** — events in the next 90 days, each with its type and alert times, both editable
+- **Upcoming** — events found in email that wait for a yes or no, then events in the next 90 days, each with its type and alert times, both editable
 - **Reminders**
 - **Day planning** — the task library, building a schedule, and how the day went
 - **History** — read-only: past days (captures, check-in answers, day plan, evening message) and the
   weekly and monthly reviews
-- **Settings** — the settings listed below, default alerts per event type, and alert sounds
+- **Settings** — the settings listed below, default alerts per event type, the mailboxes, and alert sounds
 - **Admin** — run a job now, flash the device over USB, device telemetry, recent device errors, writer log
 
-`static/checkin.html` is the one page outside the SPA: the magic-link check-in page reached from a
-push notification, with no session.
+`static/checkin.html` and `static/mail-event.html` are the pages outside the SPA: opened from a push
+notification, with no session.
 
 ## Settings
 
@@ -235,7 +266,7 @@ Env vars only seed these on first run; once saved, the saved value wins.
 - `SESSION_COOKIE_SECURE=true` only behind an HTTPS-terminating proxy; a Secure cookie is never
   sent over plain HTTP, so login would silently stop working.
 - The check-in magic-link endpoints (`/checkin/{id}/...`) are gated only by possessing that
-  check-in's UUID. `GET /health` is open.
+  check-in's UUID, and `/mail/link/{id}` by the found event's random id. `GET /health` is open.
 
 ## Running it
 
@@ -307,7 +338,7 @@ See `.env.example` for the full list with explanations. In short: `LMSTUDIO_OPEN
 `LMSTUDIO_CHAT_MODEL`, `LMSTUDIO_WRITER_MODEL` and optionally `LMSTUDIO_MANAGEMENT_URL` (lets the app
 read the model's real context length and list downloaded models); `CALDAV_*`;
 `GOTIFY_URL`, `GOTIFY_TOKEN`, `PUBLIC_BASE_URL`; `SMTP_*` and `EMAIL_TO`;
-`EVENT_LOG_DIR`; the auth variables above; `LOG_LEVEL`.
+`PERSONAL_IMAP_*`, `GMAIL_*` and `OUTLOOK_CLIENT_ID`; `EVENT_LOG_DIR`; the auth variables above; `LOG_LEVEL`.
 
 ## Tests
 
@@ -322,6 +353,7 @@ backend is running.
 ## Known limitations
 
 - Alerts are set for a whole repeating event, not one occurrence.
+- A cancellation written in plain words, with no calendar attachment or booking data, is not noticed.
 - All-day events can only be edited in a calendar app.
 - The unit and route tests are broad, but the full voice-to-device path has been verified by hand,
   not in the suite.

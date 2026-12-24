@@ -272,6 +272,53 @@ def create_or_update_event(uid, summary, start_iso, end_iso, description="", loc
     return {"success": False, "error": response.text}
 
 
+def save_ics(uid: str, ics_text: str) -> None:
+    """Writes a whole iCalendar resource as it is, time zones and all, for an
+    event that came from elsewhere (jobs/mail_ingest.py). Unlike the functions
+    around it, raises when the calendar doesn't take it."""
+    response = requests.put(
+        f"{BASE_URL}{uid}.ics", data=ics_text.encode("utf-8"),
+        headers={"Content-Type": "text/calendar; charset=utf-8"}, auth=AUTH, timeout=30,
+    )
+    if response.status_code not in (200, 201, 204):
+        raise RuntimeError(f"the calendar refused the event ({response.status_code}): {response.text[:200]}")
+    _changed()
+
+
+def get_ics(uid: str) -> Optional[str]:
+    """The stored iCalendar text, or None if there is no such event."""
+    response = requests.get(f"{BASE_URL}{uid}.ics", auth=AUTH, timeout=30)
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.content.decode("utf-8")
+
+
+def merge_occurrence(series_ics: str, occurrence_ics: str) -> str:
+    """The series with one occurrence changed (or cancelled, which is how
+    _events_in_resource knows to skip it)."""
+    series = Calendar.from_ical(series_ics)
+    for changed in Calendar.from_ical(occurrence_ics).walk("VEVENT"):
+        when = changed["RECURRENCE-ID"].dt
+        series.subcomponents = [
+            c for c in series.subcomponents
+            if not (c.name == "VEVENT" and "RECURRENCE-ID" in c and c["RECURRENCE-ID"].dt == when)
+        ]
+        series.add_component(changed)
+    return series.to_ical().decode()
+
+
+def next_end(ics_text: str, after: datetime) -> Optional[datetime]:
+    """When the event, or for a repeating one its next occurrence within two
+    years, ends; None if it is all over by `after`."""
+    try:
+        events = _events_in_resource(ics_text, after, after + timedelta(days=730))
+    except Exception:
+        logger.exception("Could not work out when an event is on")
+        return None
+    return min((event_bounds(e)[1] for e in events), default=None)
+
+
 def get_event(uid):
     """
     [READ]
