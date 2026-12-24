@@ -272,8 +272,8 @@ present:
 2. Set the RTC alarm for the soonest alarm that hasn't rung, if that is before the next sync.
 3. Ring each alarm that is due, once per `id`: also when it came due during a sync, or is already due
    when it arrives. One more than 10 minutes late is skipped.
-4. `kind: "event"`: show the start time, title and location, and repeat the chime until BOOT is
-   pressed, for at most 1 minute. Then do a full sync cycle, sending the acknowledgement (§3.4)
+4. `kind: "event"`: show the start time, title and location, and repeat one chime (the sound
+   picked first) until BOOT is pressed, for at most 1 minute. Then do a full sync cycle, sending the acknowledgement (§3.4)
    first if BOOT was pressed.
 5. `kind: "reminder"`: chime once and go back to sleep, without wifi. No acknowledgement.
 

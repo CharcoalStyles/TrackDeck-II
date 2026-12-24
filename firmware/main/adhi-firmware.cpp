@@ -97,7 +97,7 @@ static const char *TAG = "bringup";
 // every commit that changes main/ or components/ source, in the same
 // commit as the change itself -- this is the single point of truth for
 // both /device/sync and /device/error, so bumping here covers both.
-#define FIRMWARE_VERSION "0.9.1-alarms"
+#define FIRMWARE_VERSION "0.9.2-alarms"
 
 static EventGroupHandle_t s_wifi_event_group;
 static int s_wifi_retry_count = 0;
@@ -1495,6 +1495,13 @@ static void play_generated_tone_chime(void) {
     heap_caps_free(buf);
 }
 
+// The file play_chime() ended up playing, so that a ringing alarm repeats the
+// same sound. Empty path = nothing yet, or the generated tone.
+struct chime_choice_t {
+    char path[160];
+    int volume;
+};
+
 // Four-tier fallback chain, in priority order:
 //   1. Pinned -- pinned_sound_id set (dashboard test trigger) -> play that
 //      exact backend-synced file at its own volume.
@@ -1505,10 +1512,13 @@ static void play_generated_tone_chime(void) {
 //      behavior, untouched, kept as a fallback for a device that hasn't
 //      synced yet or whose synced library is currently empty.
 //   4. Generated tone -- ultimate fallback.
+// A file already in `choice` goes before all of them; `choice` is updated to
+// the file that played.
 // Audio stays powered until enter_deep_sleep(): cutting the power resets the
 // codec chip, and Codec_StartInit() doesn't set it up a second time in one
 // boot, so a second alarm in the same boot would be silent.
-static void play_chime(const char *pinned_sound_id, int pinned_sound_volume, int fallback_volume) {
+static void play_chime(const char *pinned_sound_id, int pinned_sound_volume, int fallback_volume,
+                       chime_choice_t *choice) {
     static bool s_codec_started_this_boot = false;
     if (!s_codec_started_this_boot) {
         BoardPower_Audio_ON();
@@ -1525,31 +1535,35 @@ static void play_chime(const char *pinned_sound_id, int pinned_sound_volume, int
     // compound the two and make even volume=100 play back quiet.
     // fallback_volume stays in effect only for the legacy fallback
     // tiers below, which have no per-sound volume of their own.
-    if (sd_ok && pinned_sound_id && pinned_sound_id[0] != '\0') {
-        char pinned_path[96];
-        snprintf(pinned_path, sizeof(pinned_path), "%s/%s.wav", ALERT_SOUND_DIR, pinned_sound_id);
-        Codec_SetPlaybackVolume(pinned_sound_volume);
-        played = play_wav_file(pinned_path); // false (already logs a WARN) if missing/corrupt -- falls through below
+    if (sd_ok && choice->path[0] != '\0') {
+        Codec_SetPlaybackVolume(choice->volume);
+        played = play_wav_file(choice->path);
+    }
+
+    if (!played && sd_ok && pinned_sound_id && pinned_sound_id[0] != '\0') {
+        snprintf(choice->path, sizeof(choice->path), "%s/%s.wav", ALERT_SOUND_DIR, pinned_sound_id);
+        choice->volume = pinned_sound_volume;
+        Codec_SetPlaybackVolume(choice->volume);
+        played = play_wav_file(choice->path); // false (already logs a WARN) if missing/corrupt -- falls through below
     }
 
     if (!played && sd_ok) {
-        char synced_path[96];
-        int synced_volume = 100;
-        if (find_random_synced_alert_sound(synced_path, sizeof(synced_path), &synced_volume)) {
-            Codec_SetPlaybackVolume(synced_volume);
-            played = play_wav_file(synced_path);
+        if (find_random_synced_alert_sound(choice->path, sizeof(choice->path), &choice->volume)) {
+            Codec_SetPlaybackVolume(choice->volume);
+            played = play_wav_file(choice->path);
         }
     }
 
     if (!played) {
+        choice->volume = fallback_volume;
         Codec_SetPlaybackVolume(fallback_volume); // reset -- an earlier tier may have scaled volume down
-        char wav_path[160];
-        if (sd_ok && find_random_wav_in_notesnd(wav_path, sizeof(wav_path))) {
-            played = play_wav_file(wav_path);
+        if (sd_ok && find_random_wav_in_notesnd(choice->path, sizeof(choice->path))) {
+            played = play_wav_file(choice->path);
         }
     }
 
     if (!played) {
+        choice->path[0] = '\0';
         play_generated_tone_chime();
     }
 }
@@ -1570,9 +1584,10 @@ static bool ring_until_stopped(const sync_alarm_t &alarm) {
 
     eink_show_alarm(alarm);
 
+    chime_choice_t choice = {}; // picked on the first round, then repeated
     s_ring_until_us = esp_timer_get_time() + (int64_t)ALARM_RING_MAX_MS * 1000;
     while (!playback_should_stop()) {
-        play_chime(alarm.alert_sound_id, alarm.alert_sound_volume, ALARM_VOLUME_PERCENT);
+        play_chime(alarm.alert_sound_id, alarm.alert_sound_volume, ALARM_VOLUME_PERCENT, &choice);
         for (int waited_ms = 0; waited_ms < ALARM_RING_GAP_MS && !playback_should_stop(); waited_ms += 50) {
             vTaskDelay(pdMS_TO_TICKS(50));
         }
@@ -1619,7 +1634,8 @@ static void ring_due_alarms(ring_result_t *result) {
                 strlcpy(s_pending_ack_ids[s_pending_ack_count++], alarm.id, SYNC_STR_ID_LEN);
             }
         } else {
-            play_chime(alarm.alert_sound_id, alarm.alert_sound_volume, CHIME_VOLUME_PERCENT);
+            chime_choice_t choice = {};
+            play_chime(alarm.alert_sound_id, alarm.alert_sound_volume, CHIME_VOLUME_PERCENT, &choice);
             result->rang_reminder = true;
             result->reminder.have_next = true;
             result->reminder.is_event = false;
