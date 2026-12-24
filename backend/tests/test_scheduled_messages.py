@@ -9,12 +9,12 @@ from agent import scheduler
 from agent.settings import settings
 from jobs import common, evening, morning
 from jobs import reviews as review_jobs
-from utils import captures_store, checkins_store, day_context, event_log, morning_context, reviews
+from utils import captures_store, checkins_store, day_context, event_log, mail_store, morning_context, reviews
 
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    for store in (captures_store, checkins_store, reviews):
+    for store in (captures_store, checkins_store, mail_store, reviews):
         store.init_db()
     monkeypatch.setenv("EVENT_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(settings, "timezone", "UTC")

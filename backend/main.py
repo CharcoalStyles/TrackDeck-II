@@ -8,7 +8,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -78,6 +78,7 @@ from agent.scheduler import (
     calendar_sync_trigger,
     checkin_start_trigger,
     evening_trigger,
+    mail_trigger,
     monthly_trigger,
     morning_trigger,
     reschedule_time_jobs,
@@ -103,6 +104,7 @@ from jobs.calendar_sync import SYNC_JOB_ID, request_sync, sync_event_alarms
 from jobs.day_start import start_of_day_setup
 from jobs.device_sync import build_sync_payload
 from jobs.evening import send_evening_message
+from jobs.mail_ingest import JOB_ID as MAIL_JOB_ID, check_mail
 from jobs.morning import send_morning_message
 from jobs.reviews import send_monthly_review, send_weekly_review
 from jobs.reminders import fire_reminder
@@ -114,6 +116,7 @@ from utils import (
     checkins_store,
     device_errors_store,
     device_state,
+    mail_store,
     plans_store,
     reminders_store,
     settings_store,
@@ -139,6 +142,7 @@ from routes.today import router as today_router
 from routes.history import router as history_router
 from routes.calendar_events import router as calendar_events_router
 from routes.upcoming import router as upcoming_router
+from routes.mail import router as mail_router
 from routes.admin import router as admin_router
 from routes.firmware import router as firmware_router
 
@@ -170,7 +174,7 @@ async def lifespan(app: FastAPI):
     for store in (
         settings_store, reminders_store, checkins_store, task_library_store,
         alert_sounds_store, device_state, device_errors_store, writer_log,
-        captures_store, plans_store, reviews, alarms_store,
+        captures_store, plans_store, reviews, alarms_store, mail_store,
     ):
         await asyncio.to_thread(store.init_db)
     apply_persisted(await asyncio.to_thread(settings_store.load_all))
@@ -249,6 +253,16 @@ async def lifespan(app: FastAPI):
         )
 
         caldav_client.on_change = request_sync
+
+        # Two instances for the same reason: "Check now" may land mid-run.
+        scheduler.add_job(
+            check_mail,
+            trigger=mail_trigger(),
+            id=MAIL_JOB_ID,
+            replace_existing=True,
+            max_instances=2,
+            next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30),
+        )
 
         # Re-hydrate ad-hoc reminders (agent/tools/alerts.py's set_reminder/
         # set_timer) across restarts — the DB is the source of truth, the
@@ -376,6 +390,7 @@ app.include_router(today_router)  # /today
 app.include_router(history_router)  # /history/days, /history/reviews
 app.include_router(calendar_events_router)  # /calendar-events
 app.include_router(upcoming_router)  # /upcoming
+app.include_router(mail_router)  # /mail
 app.include_router(admin_router)  # /admin/jobs, /admin/device, /admin/device-errors, /admin/writer-log
 app.include_router(firmware_router)  # /admin/firmware
 
@@ -443,7 +458,8 @@ class RemindersResponse(BaseModel):
 # Routes
 # ---------------------------------------------------------------------------
 
-# static/ now holds only checkin.html and the two assets it depends on
+# static/ holds the two pages opened from a push, checkin.html and
+# mail-event.html (same reasoning for both), and the assets they depend on
 # (css/theme.css, js/voiceInput.js) — the magic-link check-in page is
 # deliberately excluded from the React SPA (see dashboard/ and the plan's
 # §4/§7: it's reached from a bare Gotify push link, possibly in a bad

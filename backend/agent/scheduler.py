@@ -15,6 +15,7 @@ Jobs currently registered against this scheduler (see main.py's lifespan):
   - "bedtime_reminder" — jobs/bedtime.py, cron via bedtime_trigger()
   - "calendar_reminder_sync" — jobs/calendar_sync.py, interval via
     calendar_sync_trigger()
+  - "mail_ingest" — jobs/mail_ingest.py, every 15 minutes via mail_trigger()
   - "reminder:<id>" — jobs/reminders.py, one-shot DateTrigger per ad-hoc
     reminder, added/removed directly by agent/tools/alerts.py
   - "day_start" — jobs/day_start.py, cron via checkin_start_trigger()
@@ -64,6 +65,10 @@ def bedtime_trigger() -> CronTrigger:
 
 def calendar_sync_trigger() -> IntervalTrigger:
     return IntervalTrigger(minutes=settings.calendar_sync_interval_minutes)
+
+
+def mail_trigger() -> IntervalTrigger:
+    return IntervalTrigger(minutes=15)
 
 
 def morning_trigger() -> CronTrigger:

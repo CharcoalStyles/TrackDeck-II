@@ -22,6 +22,7 @@ from jobs.calendar_sync import plan_alerts, sync_event_alarms
 from utils import alarms_store
 from utils.caldav_client import event_bounds, get_events_in_range
 from utils.event_types import LABELS, clean_alerts
+from utils.mail_parse import UID_PREFIX
 
 router = APIRouter(dependencies=[Depends(auth.require_session_or_token)])
 
@@ -40,6 +41,7 @@ class UpcomingEvent(BaseModel):
     all_day: bool
     location: str
     repeats: bool
+    from_email: bool
     type: str
     type_guessed: bool
     alerts: list[int]  # minutes before the start; not used for an all-day event
@@ -94,6 +96,7 @@ def _upcoming(days: int) -> list[dict]:
             "all_day": bool(event.get("all_day")),
             "location": event.get("location") or "",
             "repeats": bool(event.get("rrule")),
+            "from_email": uid.startswith(UID_PREFIX),
             "type": plan.type,
             "type_guessed": plan.type_guessed,
             "alerts": plan.alerts,

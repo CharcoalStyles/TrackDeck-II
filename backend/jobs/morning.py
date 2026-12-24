@@ -13,6 +13,7 @@ import logging
 from datetime import date, datetime
 
 from agent.settings import settings
+from jobs import mail_ingest
 from jobs.common import WRITING_RULES, deliver, or_none, write
 from utils import morning_context
 from utils.notify import notify_error
@@ -58,17 +59,21 @@ def build_prompt(today: date, ctx: morning_context.MorningContext | None = None)
 def compose_morning_parts(today: date | None = None) -> dict:
     """Blocking (CalDAV, weather, LLM) — run via asyncio.to_thread. Reads
     the day's snapshot (utils/morning_context.py). `text` is the writer's
-    message; the open captures are appended by code."""
+    message; the events found in email and the open captures are appended by
+    code."""
     today = today or datetime.now(settings.zoneinfo()).date()
     ctx = morning_context.get_context(today)
     return {
         "text": write(build_prompt(today, ctx)),
+        "email": mail_ingest.morning_section(),
         "open": ctx.open_captures,
     }
 
 
 def _assemble(parts: dict) -> str:
     text = parts["text"].rstrip()
+    if parts["email"]:
+        text += f"\n\nNew from email:\n{parts['email']}"
     if parts["open"]:
         text += f"\n\nStill open (unticked captures):\n{parts['open']}"
     return text
@@ -76,7 +81,7 @@ def _assemble(parts: dict) -> str:
 
 def compose_morning_message(today: date | None = None) -> str:
     """The full morning message: the writer's text, then, listed by code,
-    every open capture."""
+    what is new from email and every open capture."""
     return _assemble(compose_morning_parts(today))
 
 

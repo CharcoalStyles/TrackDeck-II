@@ -9,7 +9,7 @@ import tailwindcss from '@tailwindcss/vite'
 const API_PATHS = [
   'login', 'logout', 'health', 'text', 'voice', 'transcribe', 'threads', 'settings',
   'device', 'alert-sounds', 'checkin', 'reminders', 'reflection', 'today', 'captures',
-  'calendar-events', 'day-plans', 'task-library', 'history', 'upcoming', 'admin',
+  'calendar-events', 'day-plans', 'task-library', 'history', 'upcoming', 'mail', 'admin',
 ]
 
 // A few of these paths (settings, reminders, upcoming, history, admin) are

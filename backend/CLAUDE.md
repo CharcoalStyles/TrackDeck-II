@@ -102,6 +102,7 @@ for a test: stores resolve `data/<name>` relative to cwd and would otherwise tou
 | Day plans and reflections | `plans`, `plan_tasks`, `plan_fixed_blocks` tables (`utils/plans_store.py`) |
 | Daily, weekly, monthly reviews | `reviews` table (`utils/reviews.py`) |
 | What happened and from where | `data/logs/events-YYYY-MM.jsonl` (`utils/event_log.py`) |
+| Emails looked at, events found in them, the Outlook sign-in | `mail_seen`, `mail_events`, `mail_accounts`, `mail_problems` tables (`utils/mail_store.py`) |
 | Calendar | CalDAV (Radicale) |
 
 `data/app.db` (`utils/db.py`) holds content as well as configuration, so it is never disposable. It
@@ -185,7 +186,7 @@ Don't loosen these to "let the model decide":
 
 All on the shared APScheduler (`agent/scheduler.py`); times come from settings and reschedule live
 when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `monthly_review`,
-`bedtime_reminder`, `captures_due`, `day_start`, `calendar_reminder_sync`, plus per-item `reminder:<id>`, `alarm:<id>`,
+`bedtime_reminder`, `captures_due`, `day_start`, `calendar_reminder_sync`, `mail_ingest`, plus per-item `reminder:<id>`, `alarm:<id>`,
 `checkin:<id>`, `checkin_expire:<id>`.
 
 - **Morning** (`jobs/morning.py`, `morning_time`) — day-ahead: today's calendar and reminders,
@@ -221,6 +222,17 @@ when saved. Job ids: `morning_message`, `evening_message`, `weekly_review`, `mon
   and the device rings from its own cache. No `POST /device/alarm/{id}/ack` within 90 seconds: a
   second push at priority 10. If the device can't answer (old firmware, or no sync for 30 minutes)
   the first push is already priority 10.
+- **Events from email** (`jobs/mail_ingest.py`, every 15 minutes) — read-only mailboxes behind one
+  interface (`utils/mail_sources.py`: IMAP for personal and Gmail, Microsoft Graph for Outlook.com).
+  `utils/mail_parse.py` reads `.ics` attachments and schema.org reservations exactly, and those go
+  straight on the calendar; `utils/mail_extract.py` filters the rest in code, has the writer model read
+  what is left and checks its quote and date against the email. Model-read events, bare `Event`
+  listings and cancellations only ever become `pending` rows the user answers
+  (`routes/mail.py`, `static/mail-event.html`). Don't loosen that: email is written by strangers.
+  An event's calendar UID is `mail-` plus a hash of what identifies the booking, so writes can be
+  repeated. A mailbox's cursor never passes an email the calendar was down for, and emails for the
+  model wait in `mail_seen` while LM Studio is off. Every outcome carries a reason (`Decision`,
+  `Triage`, `NotBackedUp`) shown on the Email page; a new branch needs one too.
 - **Day planning** is ad hoc: `routes/day_planning.py` `POST /day-plans/run` saves the tasks into that
   day's plan (`utils/plans_store.py`) and runs a `day_planning` agent turn. `utils/planning.py` orders tasks from
   task-library order hints ("before X" / "after Y").
@@ -258,11 +270,11 @@ reminders, event alarms and bedtime, 8 for errors, 10 for an event alarm nobody 
   alarms. Weather is Open-Meteo.
 - **Dashboard** (`../dashboard/`) — React + TypeScript SPA (Vite, Tailwind, TanStack Query,
   react-router) served from `DASHBOARD_DIST` (default `../dashboard/dist`) by `main.py`'s `serve_spa` catch-all (registered last). Pages:
-  Home (Today pane with day navigation + Captures), Chat (tiny), Upcoming, Reminders, Day planning (with the
+  Home (Today pane with day navigation + Captures), Chat (tiny), Upcoming, Email, Reminders, Day planning (with the
   end-of-day reflection), History (read-only, `routes/history.py`), Settings (with alert sounds) and Admin (`routes/admin.py`: run a job now,
   device telemetry, device errors, writer log). `/captures` and `/reflection` redirect.
-  `src/api/schema.ts` is generated from the live OpenAPI schema; `static/checkin.html` is the one
-  page kept outside the SPA (magic link, no session).
+  `src/api/schema.ts` is generated from the live OpenAPI schema; `static/checkin.html` and
+  `static/mail-event.html` are kept outside the SPA (magic links, no session).
 
 ## Project structure
 
@@ -279,14 +291,14 @@ agent/
   scheduler.py             Shared APScheduler + cron trigger builders
   checkin_prompts.py       Reflection prompt bank
   tools/                   calendar, alerts, planning, weather, jot, checkin, all_tools
-jobs/                      morning, evening, reviews, bedtime, reminders, calendar_sync, alarms, checkin,
+jobs/                      mail_ingest, morning, evening, reviews, bedtime, reminders, calendar_sync, alarms, checkin,
                            day_start, device_sync, captures_due, common (deliver/write helpers)
 utils/                     captures_store, plans_store, reviews, history, morning_context, day_context, event_log,
-                           planning, due_dates, caldav_client, event_types, datetime, db (app.db), *_store.py, notify, mailer,
+                           planning, due_dates, caldav_client, event_types, datetime, db (app.db), *_store.py, notify, mailer, mail_sources, mail_parse, mail_extract, mail_store,
                            llm_client, lmstudio_client, transcription, writer_log
-routes/                    today, history, captures, calendar_events, upcoming, day_planning, task_library,
+routes/                    today, history, captures, calendar_events, upcoming, mail, day_planning, task_library,
                            reflection, alert_sounds, transcribe, admin
-static/                    checkin.html + theme.css + voiceInput.js
+static/                    checkin.html + mail-event.html + theme.css + voiceInput.js
 tests/                     pytest suite
 ```
 
@@ -303,6 +315,8 @@ from `backend/`; a `backend/.env` would shadow it); Docker reads the root `.env.
 - **Gotify / SMTP / email** — `GOTIFY_URL`, `GOTIFY_TOKEN`, `PUBLIC_BASE_URL`, `EMAIL_TO` are
   first-run seeds; the settings table owns them afterwards. `GOTIFY_TOKEN` is never
   echoed back (`gotify_token_set`). SMTP is env-only.
+- **Mailboxes** — `PERSONAL_IMAP_*`, `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`, `OUTLOOK_CLIENT_ID`; env-only,
+  blank = off, never sent to the browser. Setup steps are in `README.md`.
 - **Paths** — `EVENT_LOG_DIR`.
 - **Auth** — `API_TOKEN` (hardware and scripts: `/voice`, `/device/*`; also accepted
   on every dashboard route), `DASHBOARD_PASSWORD`, `SESSION_SECRET_KEY`, `SESSION_COOKIE_SECURE`,
