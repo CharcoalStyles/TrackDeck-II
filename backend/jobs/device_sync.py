@@ -40,6 +40,9 @@ _ICS_UTC_FORMAT = "%Y%m%dT%H%M%SZ"
 _DAY_SECONDS = 24 * 60 * 60
 # As many as the device caches (SYNC_MAX_ALARMS in firmware/components/sync_proto).
 MAX_ALARMS = 8
+# As many as the device keeps (SYNC_MAX_ALERT_SOUNDS there); more would only
+# make every sync bigger, until it no longer fits.
+MAX_ALERT_SOUNDS = 128
 # How late the device may still ring (SYNC_ALARM_RING_WINDOW_SECONDS there).
 RING_WINDOW_SECONDS = 10 * 60
 
@@ -184,6 +187,6 @@ async def build_sync_payload(supports_alarms: bool = False) -> dict:
                 "volume": s["volume"],
                 "url": f"/device/alert-sounds/{s['id']}",
             }
-            for s in alert_sounds
+            for s in alert_sounds[:MAX_ALERT_SOUNDS]
         ],
     }

@@ -97,7 +97,7 @@ static const char *TAG = "bringup";
 // every commit that changes main/ or components/ source, in the same
 // commit as the change itself -- this is the single point of truth for
 // both /device/sync and /device/error, so bumping here covers both.
-#define FIRMWARE_VERSION "0.9.2-alarms"
+#define FIRMWARE_VERSION "0.9.3-alarms"
 
 static EventGroupHandle_t s_wifi_event_group;
 static int s_wifi_retry_count = 0;
@@ -1275,35 +1275,27 @@ static bool find_random_synced_alert_sound(char *out_path, size_t out_path_len, 
     // had to work around elsewhere in this file.
     auto *entries = static_cast<alert_sound_manifest_entry_t *>(
         heap_caps_malloc(sizeof(alert_sound_manifest_entry_t) * SYNC_MAX_ALERT_SOUNDS, MALLOC_CAP_SPIRAM));
-    auto *candidates = static_cast<int *>(heap_caps_malloc(sizeof(int) * SYNC_MAX_ALERT_SOUNDS, MALLOC_CAP_SPIRAM));
-    if (!entries || !candidates) {
-        heap_caps_free(entries);
-        heap_caps_free(candidates);
+    if (!entries) {
         return false;
     }
 
+    // From a random entry on, the first whose file is there. Opening all of them
+    // to choose among would delay the alarm when there are many.
     int count = load_alert_sound_manifest(entries, SYNC_MAX_ALERT_SOUNDS);
-    int candidate_count = 0;
-    for (int i = 0; i < count; i++) {
-        char path[96];
-        snprintf(path, sizeof(path), "%s/%s.wav", ALERT_SOUND_DIR, entries[i].id);
-        FILE *f = fopen(path, "rb");
+    int start = count > 0 ? (int)(esp_random() % (uint32_t)count) : 0;
+    bool found = false;
+    for (int i = 0; i < count && !found; i++) {
+        const alert_sound_manifest_entry_t &entry = entries[(start + i) % count];
+        snprintf(out_path, out_path_len, "%s/%s.wav", ALERT_SOUND_DIR, entry.id);
+        FILE *f = fopen(out_path, "rb");
         if (f) {
             fclose(f);
-            candidates[candidate_count++] = i;
+            *out_volume = entry.volume;
+            found = true;
         }
     }
 
-    bool found = false;
-    if (candidate_count > 0) {
-        int pick = candidates[esp_random() % (uint32_t)candidate_count];
-        snprintf(out_path, out_path_len, "%s/%s.wav", ALERT_SOUND_DIR, entries[pick].id);
-        *out_volume = entries[pick].volume;
-        found = true;
-    }
-
     heap_caps_free(entries);
-    heap_caps_free(candidates);
     return found;
 }
 
@@ -2299,9 +2291,8 @@ static void reconcile_alert_sound_library(const sync_snapshot_t *snap) {
             continue;
         }
         if (fetched_anything_yet && elapsed_ms + ALERT_SOUND_FETCH_ESTIMATE_MS > ALERT_SOUND_SYNC_BUDGET_MS) {
-            ESP_LOGI(TAG, "alert sound sync: budget spent, %d sound(s) left for next cycle",
-                     snap->alert_sounds_count - j);
-            break;
+            ESP_LOGD(TAG, "alert sound sync: budget spent, %s left for next cycle", sound->id);
+            continue; // not break: later entries may already be on the card
         }
         int64_t t0 = esp_timer_get_time();
         bool ok = fetch_alert_sound_with_retry(sound);
@@ -2672,6 +2663,14 @@ extern "C" void app_main(void) {
 
     load_device_config();
 
+    // Parsing a full /device/sync response takes ~100KB in small pieces, which
+    // malloc() would put in the internal RAM that wifi needs.
+    cJSON_Hooks json_hooks = {
+        [](size_t size) { return heap_caps_malloc(size, MALLOC_CAP_SPIRAM); },
+        heap_caps_free,
+    };
+    cJSON_InitHooks(&json_hooks);
+
     vTaskDelay(pdMS_TO_TICKS(100));
 
     const char *reset_reason = reset_reason_to_string(esp_reset_reason());
@@ -2739,7 +2738,7 @@ extern "C" void app_main(void) {
 
     bool wifi_ok = wifi_connect();
 
-    // sync_snapshot_t is ~8.4KB -- larger than the entire 8KB main task
+    // sync_snapshot_t is tens of KB -- larger than the entire 8KB main task
     // stack (CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192, sdkconfig.defaults), so
     // it must live in heap/PSRAM, not as a stack local. Kept alive (not
     // freed) until
@@ -2754,14 +2753,10 @@ extern "C" void app_main(void) {
         // hear about a press in time.
         flush_pending_alarm_acks();
 
-        // 32KiB, up from a prior 8192 -- that was tight even before this
-        // feature (8 checkins/reminders/calendar_events at up to 256
-        // bytes of text each can already approach ~9-10KB combined), and
-        // silently truncated rather than erroring (see the `truncated`
-        // flag on http_response_buf_t below). Buffer is PSRAM-backed and
-        // freed right after this cycle's sync attempt, so the extra size
-        // costs nothing real.
-        const size_t resp_capacity = 32768;
+        // Room for a full snapshot: SYNC_MAX_ALERT_SOUNDS sounds are ~32KB of
+        // it. A bigger response counts as a failed sync (see `truncated`).
+        // PSRAM, and freed right after this cycle's sync attempt.
+        const size_t resp_capacity = 96 * 1024;
         http_response_buf_t resp;
         resp.data = static_cast<char *>(heap_caps_malloc(resp_capacity, MALLOC_CAP_SPIRAM));
         resp.capacity = resp_capacity;

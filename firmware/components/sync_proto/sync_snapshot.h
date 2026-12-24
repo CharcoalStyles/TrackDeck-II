@@ -12,7 +12,7 @@ extern "C" {
 #define SYNC_MAX_CHECKINS 8
 #define SYNC_MAX_REMINDERS 8
 #define SYNC_MAX_CALENDAR_EVENTS 8
-#define SYNC_MAX_ALERT_SOUNDS 16
+#define SYNC_MAX_ALERT_SOUNDS 128
 #define SYNC_MAX_ALARMS 8
 /* How late an alarm may still ring. The backend uses the same number
  * (RING_WINDOW_SECONDS in backend/jobs/device_sync.py). */

@@ -51,7 +51,7 @@ static const sync_checkin_t *find_live_checkin(const sync_snapshot_t &snap) {
 // no live check-in). `remaining` is deliberately not persisted anywhere
 // (unlike `next`, see eink_render_last_known() below) -- the raw
 // reminders/calendar_events arrays aren't RTC_DATA_ATTR-friendly
-// (sync_snapshot_t is ~8.4KB, far more than the RTC slow memory budget),
+// (sync_snapshot_t is tens of KB, far more than the RTC slow memory budget),
 // and a redraw-from-last-known cycle showing just "next up" with no lower
 // list is an acceptable approximation, not a fresh render.
 //
@@ -135,7 +135,7 @@ void eink_ensure_initialized(void) {
 // but e-ink has no undo -- once EPD_Display() overwrites it, the old
 // image is gone unless we redraw it from data we still have). Only the
 // final computed display values are kept, not the raw snapshot (which
-// wouldn't fit in RTC slow memory at ~8.4KB).
+// wouldn't fit in RTC slow memory at tens of KB).
 RTC_DATA_ATTR last_screen_t s_last_screen = {};
 
 // Footer strip (bottom-right "N/15" queued-voice-note badge + bottom-left

@@ -159,7 +159,7 @@ minutes.
 ## Alert sounds
 
 Upload audio on the Settings page. Files are transcoded to 16 kHz
-16-bit mono WAV and catalogued by hash; the device picks one at random when nudging about a
+16-bit mono WAV and catalogued by hash (the device uses the 128 oldest); the device picks one at random when nudging about a
 reminder. The chime sound used by day-planning boundary reminders is chosen on the Settings page.
 
 ## Calendar
